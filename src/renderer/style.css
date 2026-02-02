@@ -1,0 +1,13 @@
+:root {
+  --resolve-bg: #1a1a1a;
+  --resolve-panel: #262626;
+  --resolve-border: #333333;
+  --resolve-text: #d1d1d1;
+  --resolve-accent: #06b6d4; /* Cyan */
+}
+
+body {
+  background-color: var(--resolve-bg);
+  color: var(--resolve-text);
+  font-family: 'Inter', sans-serif;
+}

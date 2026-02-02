@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Story Graph | Forensic Narrative Engine</title>
+
+    <!-- React 18 (Production) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+    <!-- Babel Standalone for JSX transformation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Tailwind Configuration: DaVinci Resolve Aesthetic -->
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            colors: {
+              // DaVinci Resolve Color Palette
+              resolveBg: '#1a1a1a',           // Deep Charcoal Background
+              resolvePanel: '#262626',         // Panel Background
+              resolvePanelLight: '#2d2d2d',    // Lighter Panel
+              resolveBorder: '#333333',        // Border Color
+              resolveAccent: '#06b6d4',        // Cyan Accent (Primary)
+              resolveAccentHover: '#0891b2',   // Cyan Hover
+              resolveText: '#e5e5e5',          // Primary Text
+              resolveTextDim: '#a3a3a3',       // Secondary Text
+              resolveTextMuted: '#737373',     // Muted Text
+              resolveSuccess: '#10b981',       // Success Green
+              resolveWarning: '#f59e0b',       // Warning Orange
+              resolveError: '#ef4444',         // Error Red
+            },
+            fontSize: {
+              'xs': '0.7rem',
+              'xxs': '0.65rem',
+            },
+            spacing: {
+              '18': '4.5rem',
+              '88': '22rem',
+            },
+            borderWidth: {
+              '1': '1px',
+            }
+          }
+        }
+      }
+    </script>
+
+    <!-- Global Styles: Resolve UI Polish -->
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            cursor: default;
+            user-select: none;
+            overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+
+        /* Custom Scrollbars (Resolve Style) */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #1a1a1a;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #444;
+            border-radius: 3px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+
+        /* Input Fields */
+        input, textarea, select {
+            background: #1a1a1a;
+            border: 1px solid #333;
+            color: #e5e5e5;
+            border-radius: 4px;
+            padding: 8px 12px;
+            outline: none;
+            transition: all 0.2s;
+        }
+
+        input:focus, textarea:focus, select:focus {
+            border-color: #06b6d4;
+            box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.1);
+        }
+
+        input::placeholder, textarea::placeholder {
+            color: #737373;
+        }
+
+        /* Buttons */
+        button {
+            cursor: pointer;
+            user-select: none;
+            transition: all 0.15s;
+        }
+
+        button:active {
+            transform: scale(0.98);
+        }
+
+        /* Custom Selection */
+        ::selection {
+            background: rgba(6, 182, 212, 0.3);
+            color: #fff;
+        }
+
+        /* Animations */
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        @keyframes slideUp {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .fade-in {
+            animation: fadeIn 0.2s ease-in;
+        }
+
+        .slide-up {
+            animation: slideUp 0.3s ease-out;
+        }
+
+        /* Utility Classes */
+        .text-shadow-sm {
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+        }
+
+        .hover-lift:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        }
+
+        /* Modal Overlay */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.7);
+            backdrop-filter: blur(2px);
+            z-index: 1000;
+            animation: fadeIn 0.2s ease-in;
+        }
+
+        /* Card Hover Effects */
+        .project-card {
+            transition: all 0.2s;
+        }
+
+        .project-card:hover {
+            border-color: #06b6d4;
+            box-shadow: 0 0 0 1px #06b6d4, 0 4px 16px rgba(0, 0, 0, 0.4);
+        }
+
+        /* Media Grid Item */
+        .media-item {
+            position: relative;
+            background: #262626;
+            border: 1px solid #333;
+            border-radius: 4px;
+            overflow: hidden;
+            transition: all 0.2s;
+        }
+
+        .media-item:hover {
+            border-color: #06b6d4;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+        }
+
+        /* Transcript Indicator */
+        .transcript-dot {
+            width: 8px;
+            height: 8px;
+            background: #06b6d4;
+            border-radius: 50%;
+            box-shadow: 0 0 8px rgba(6, 182, 212, 0.6);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body class="bg-resolveBg text-resolveText">
+    <div id="root"></div>
+
+    <!-- React Application -->
+    <script type="text/babel" src="./app.js"></script>
+</body>
+</html>

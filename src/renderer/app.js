@@ -1,0 +1,2186 @@
+const { useState, useEffect, useRef } = React;
+const { createRoot } = ReactDOM;
+
+// =============================================================================
+// MAIN APPLICATION
+// =============================================================================
+
+function App() {
+  const [currentPage, setCurrentPage] = useState('dashboard'); // 'dashboard' or 'mediapool'
+  const [projects, setProjects] = useState([]);
+  const [selectedProject, setSelectedProject] = useState(null);
+  const [showProjectModal, setShowProjectModal] = useState(false);
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [projectToEdit, setProjectToEdit] = useState(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' or 'list'
+  const [contextMenu, setContextMenu] = useState(null);
+
+  // Load projects on mount
+  useEffect(() => {
+    loadProjects();
+  }, []);
+
+  const loadProjects = async () => {
+    try {
+      const data = await window.api.getProjects();
+      setProjects(data || []);
+    } catch (error) {
+      console.error('Error loading projects:', error);
+    }
+  };
+
+  const handleProjectSelect = (project) => {
+    setSelectedProject(project);
+    setCurrentPage('mediapool');
+  };
+
+  const handleBackToDashboard = () => {
+    setCurrentPage('dashboard');
+    setSelectedProject(null);
+  };
+
+  const handleDeleteProject = async (projectId) => {
+    const confirmed = confirm('Are you sure you want to delete this project?\n\nThis will delete all associated media, bins, and transcripts.\n\nThis action cannot be undone.');
+    if (!confirmed) return;
+
+    try {
+      await window.api.deleteProject(projectId);
+      loadProjects();
+      if (selectedProject?.id === projectId) {
+        handleBackToDashboard();
+      }
+    } catch (error) {
+      console.error('Error deleting project:', error);
+      alert('Error deleting project: ' + error.message);
+    }
+  };
+
+  const handleRenameProject = async (projectId, currentName) => {
+    const newName = prompt('Enter new project name:', currentName);
+    if (!newName || newName === currentName) return;
+
+    try {
+      await window.api.updateProject(projectId, { name: newName });
+      loadProjects();
+      if (selectedProject?.id === projectId) {
+        setSelectedProject({ ...selectedProject, name: newName });
+      }
+    } catch (error) {
+      console.error('Error renaming project:', error);
+      alert('Error renaming project: ' + error.message);
+    }
+  };
+
+  const handleOpenProjectSettings = (project) => {
+    setProjectToEdit(project);
+    setShowProjectSettings(true);
+  };
+
+  const handleCloseProjectSettings = () => {
+    setShowProjectSettings(false);
+    setProjectToEdit(null);
+  };
+
+  // Filter projects based on search
+  const filteredProjects = projects.filter(p =>
+    p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (p.client_name && p.client_name.toLowerCase().includes(searchTerm.toLowerCase()))
+  );
+
+  return (
+    <div className="h-screen flex flex-col bg-resolveBg text-resolveText" onClick={() => setContextMenu(null)}>
+      {currentPage === 'dashboard' ? (
+        <ProjectDashboard
+          projects={filteredProjects}
+          searchTerm={searchTerm}
+          setSearchTerm={setSearchTerm}
+          viewMode={viewMode}
+          setViewMode={setViewMode}
+          onProjectSelect={handleProjectSelect}
+          onShowModal={() => setShowProjectModal(true)}
+          onRefresh={loadProjects}
+          onDeleteProject={handleDeleteProject}
+          onRenameProject={handleRenameProject}
+          onOpenSettings={handleOpenProjectSettings}
+          contextMenu={contextMenu}
+          setContextMenu={setContextMenu}
+        />
+      ) : (
+        <MediaPool
+          project={selectedProject}
+          onBack={handleBackToDashboard}
+          contextMenu={contextMenu}
+          setContextMenu={setContextMenu}
+        />
+      )}
+
+      {showProjectModal && (
+        <ProjectModal
+          onClose={() => setShowProjectModal(false)}
+          onCreated={(projectId) => {
+            setShowProjectModal(false);
+            loadProjects();
+          }}
+        />
+      )}
+
+      {showProjectSettings && projectToEdit && (
+        <ProjectSettingsModal
+          project={projectToEdit}
+          onClose={handleCloseProjectSettings}
+          onUpdated={() => {
+            handleCloseProjectSettings();
+            loadProjects();
+            if (selectedProject?.id === projectToEdit.id) {
+              window.api.getProject(projectToEdit.id).then(setSelectedProject);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// =============================================================================
+// PAGE 1: PROJECT DASHBOARD
+// =============================================================================
+
+function ProjectDashboard({ projects, searchTerm, setSearchTerm, viewMode, setViewMode, onProjectSelect, onShowModal, onRefresh, onDeleteProject, onRenameProject, onOpenSettings, contextMenu, setContextMenu }) {
+  return (
+    <>
+      {/* Header */}
+      <div className="h-14 bg-resolvePanel border-b border-resolveBorder flex items-center justify-between px-6">
+        <div className="flex items-center space-x-4">
+          <h1 className="text-lg font-bold text-resolveAccent tracking-wide">STORY GRAPH</h1>
+          <span className="text-xs text-resolveTextMuted">Forensic Narrative Engine v4.5</span>
+        </div>
+
+        <div className="flex items-center space-x-3">
+          {/* Search */}
+          <input
+            type="text"
+            placeholder="Search projects..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-64 px-3 py-1.5 text-sm"
+          />
+
+          {/* Refresh */}
+          <button
+            onClick={onRefresh}
+            className="px-3 py-1.5 bg-resolvePanel border border-resolveBorder hover:border-resolveAccent text-sm"
+          >
+            ↻ Refresh
+          </button>
+
+          {/* Add Project */}
+          <button
+            onClick={onShowModal}
+            className="px-4 py-1.5 bg-resolveAccent hover:bg-resolveAccentHover text-resolveBg font-semibold text-sm rounded"
+          >
+            + ADD NEW PROJECT
+          </button>
+        </div>
+      </div>
+
+      {/* View Toggle */}
+      <div className="h-10 bg-resolveBg border-b border-resolveBorder flex items-center justify-between px-6">
+        <span className="text-xs text-resolveTextDim">
+          {projects.length} {projects.length === 1 ? 'Project' : 'Projects'}
+        </span>
+
+        <div className="flex space-x-1">
+          <button
+            onClick={() => setViewMode('list')}
+            className={`px-3 py-1 text-xs ${viewMode === 'list' ? 'bg-resolveAccent text-black' : 'bg-resolvePanel text-resolveTextDim'}`}
+          >
+            List
+          </button>
+          <button
+            onClick={() => setViewMode('cards')}
+            className={`px-3 py-1 text-xs ${viewMode === 'cards' ? 'bg-resolveAccent text-black' : 'bg-resolvePanel text-resolveTextDim'}`}
+          >
+            Cards
+          </button>
+        </div>
+      </div>
+
+      {/* Content Area */}
+      <div className="flex-1 overflow-hidden flex">
+        {viewMode === 'list' ? (
+          <ProjectListView projects={projects} onProjectSelect={onProjectSelect} onDelete={onDeleteProject} onRename={onRenameProject} onOpenSettings={onOpenSettings} contextMenu={contextMenu} setContextMenu={setContextMenu} />
+        ) : (
+          <ProjectCardView projects={projects} onProjectSelect={onProjectSelect} onDelete={onDeleteProject} onRename={onRenameProject} onOpenSettings={onOpenSettings} contextMenu={contextMenu} setContextMenu={setContextMenu} />
+        )}
+      </div>
+    </>
+  );
+}
+
+// Project List View
+function ProjectListView({ projects, onProjectSelect, onDelete, onRename, onOpenSettings, contextMenu, setContextMenu }) {
+  const handleContextMenu = (e, project) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      type: 'project',
+      data: project
+    });
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto relative">
+      <table className="w-full text-sm">
+        <thead className="bg-resolvePanel sticky top-0">
+          <tr className="border-b border-resolveBorder">
+            <th className="text-left px-6 py-3 text-xs font-semibold text-resolveTextDim">PROJECT NAME</th>
+            <th className="text-left px-6 py-3 text-xs font-semibold text-resolveTextDim">CLIENT</th>
+            <th className="text-left px-6 py-3 text-xs font-semibold text-resolveTextDim">ITEMS</th>
+            <th className="text-left px-6 py-3 text-xs font-semibold text-resolveTextDim">MODIFIED</th>
+            <th className="text-left px-6 py-3 text-xs font-semibold text-resolveTextDim">STATUS</th>
+          </tr>
+        </thead>
+        <tbody>
+          {projects.map((project) => (
+            <tr
+              key={project.id}
+              onClick={() => onProjectSelect(project)}
+              onContextMenu={(e) => handleContextMenu(e, project)}
+              className="border-b border-resolveBorder hover:bg-resolvePanel cursor-pointer transition-colors"
+            >
+              <td className="px-6 py-4 font-medium">{project.name}</td>
+              <td className="px-6 py-4 text-resolveTextDim">{project.client_name || '-'}</td>
+              <td className="px-6 py-4 text-resolveTextDim">{project.itemCount || 0}</td>
+              <td className="px-6 py-4 text-resolveTextDim text-xs">
+                {new Date(project.modified_at).toLocaleDateString()}
+              </td>
+              <td className="px-6 py-4">
+                <span className={`px-2 py-1 text-xs rounded ${
+                  project.status === 'Active' ? 'bg-resolveSuccess bg-opacity-20 text-resolveSuccess' : 'bg-resolveTextMuted bg-opacity-20 text-resolveTextMuted'
+                }`}>
+                  {project.status}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {projects.length === 0 && (
+        <div className="flex items-center justify-center h-64 text-resolveTextMuted">
+          No projects found. Create one to get started.
+        </div>
+      )}
+
+      {contextMenu && contextMenu.type === 'project' && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          items={[
+            { label: 'Rename', onClick: () => { onRename(contextMenu.data.id, contextMenu.data.name); setContextMenu(null); } },
+            { label: 'Settings', onClick: () => { onOpenSettings(contextMenu.data); setContextMenu(null); } },
+            { label: 'Delete', onClick: () => { onDelete(contextMenu.data.id); setContextMenu(null); }, danger: true }
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+// Project Card View
+function ProjectCardView({ projects, onProjectSelect, onDelete, onRename, onOpenSettings, contextMenu, setContextMenu }) {
+  return (
+    <div className="flex-1 overflow-y-auto p-6 relative">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        {projects.map((project) => (
+          <ProjectCard
+            key={project.id}
+            project={project}
+            onSelect={onProjectSelect}
+            setContextMenu={setContextMenu}
+          />
+        ))}
+      </div>
+
+      {projects.length === 0 && (
+        <div className="flex items-center justify-center h-64 text-resolveTextMuted">
+          No projects found. Create one to get started.
+        </div>
+      )}
+
+      {contextMenu && contextMenu.type === 'project' && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          items={[
+            { label: 'Rename', onClick: () => { onRename(contextMenu.data.id, contextMenu.data.name); setContextMenu(null); } },
+            { label: 'Settings', onClick: () => { onOpenSettings(contextMenu.data); setContextMenu(null); } },
+            { label: 'Delete', onClick: () => { onDelete(contextMenu.data.id); setContextMenu(null); }, danger: true }
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+// Individual Project Card with Image Loading
+function ProjectCard({ project, onSelect, setContextMenu }) {
+  const [thumbnailUrl, setThumbnailUrl] = useState(null);
+  const [imageLoading, setImageLoading] = useState(false);
+
+  useEffect(() => {
+    if (project.image_path) {
+      loadThumbnail();
+    }
+  }, [project.image_path]);
+
+  const loadThumbnail = async () => {
+    setImageLoading(true);
+    try {
+      const dataUrl = await window.api.getImageDataUrl(project.image_path);
+      setThumbnailUrl(dataUrl);
+    } catch (error) {
+      console.error('Error loading thumbnail:', error);
+    } finally {
+      setImageLoading(false);
+    }
+  };
+
+  const handleContextMenu = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      type: 'project',
+      data: project
+    });
+  };
+
+  return (
+    <div
+      onClick={() => onSelect(project)}
+      onContextMenu={handleContextMenu}
+      className="project-card bg-resolvePanel border border-resolveBorder rounded-lg overflow-hidden cursor-pointer"
+    >
+      {/* Project Image */}
+      <div className="h-40 bg-resolveBg flex items-center justify-center border-b border-resolveBorder">
+        {imageLoading ? (
+          <div className="text-resolveTextMuted text-sm">Loading...</div>
+        ) : thumbnailUrl ? (
+          <img src={thumbnailUrl} alt={project.name} className="w-full h-full object-cover" />
+        ) : (
+          <div className="text-resolveTextMuted text-4xl">📁</div>
+        )}
+      </div>
+
+      {/* Project Info */}
+      <div className="p-4 space-y-2">
+        <h3 className="font-semibold text-base truncate">{project.name}</h3>
+
+        {project.client_name && (
+          <p className="text-sm text-resolveTextDim truncate">{project.client_name}</p>
+        )}
+
+        <div className="flex items-center justify-between text-xs text-resolveTextMuted pt-2">
+          <span>{project.itemCount || 0} items</span>
+          <span className="flex items-center space-x-1">
+            {project.itemCount > 0 && (
+              <span className="transcript-dot"></span>
+            )}
+            <span>{project.status}</span>
+          </span>
+        </div>
+
+        <div className="text-xxs text-resolveTextMuted">
+          Modified: {new Date(project.modified_at).toLocaleDateString()}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// PAGE 2: MEDIA POOL
+// =============================================================================
+
+function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
+  const [mediaAssets, setMediaAssets] = useState([]);
+  const [selectedAsset, setSelectedAsset] = useState(null);
+  const [selectedAssets, setSelectedAssets] = useState(new Set());
+  const [transcriptSegments, setTranscriptSegments] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [bins, setBins] = useState([]);
+  const [showBinModal, setShowBinModal] = useState(false);
+  const [currentBin, setCurrentBin] = useState(null);
+  const [lastClickedAssetId, setLastClickedAssetId] = useState(null);
+
+  useEffect(() => {
+    if (project) {
+      loadMedia();
+      loadBins();
+    }
+  }, [project]);
+
+  useEffect(() => {
+    if (selectedAsset) {
+      loadTranscript();
+    }
+  }, [selectedAsset]);
+
+  // Keyboard shortcut for deleting selected assets
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      // Check if Delete or Backspace is pressed and there are selected assets
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAssets.size > 0) {
+        // Don't trigger if user is typing in an input field
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
+          return;
+        }
+        e.preventDefault();
+        handleDeleteSelected();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedAssets]);
+
+  const loadMedia = async () => {
+    setLoading(true);
+    try {
+      const data = await window.api.getMediaPool(project.id);
+      setMediaAssets(data || []);
+    } catch (error) {
+      console.error('Error loading media:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadBins = async () => {
+    try {
+      const data = await window.api.getBins(project.id);
+      setBins(data || []);
+    } catch (error) {
+      console.error('Error loading bins:', error);
+    }
+  };
+
+  const loadTranscript = async () => {
+    if (!selectedAsset || !selectedAsset.has_transcript) {
+      setTranscriptSegments([]);
+      return;
+    }
+
+    try {
+      const segments = await window.api.getTranscriptSegments(selectedAsset.id);
+      setTranscriptSegments(segments || []);
+    } catch (error) {
+      console.error('Error loading transcript:', error);
+    }
+  };
+
+  const handleImport = async () => {
+    try {
+      const result = await window.api.importMedia(project.id);
+      if (result.success) {
+        loadMedia();
+
+        // Show summary with any errors
+        const failedFiles = result.results?.filter(r => !r.success) || [];
+
+        if (failedFiles.length > 0) {
+          const errorList = failedFiles.map(f => `• ${f.fileName}: ${f.error}`).join('\n');
+          alert(`Import complete with errors:\n\n${errorList}\n\nSuccessfully imported ${result.count - failedFiles.length} of ${result.count} files.`);
+        }
+      }
+    } catch (error) {
+      console.error('Error importing media:', error);
+      alert('Error during import: ' + error.message);
+    }
+  };
+
+  const handleSyncTranscripts = async () => {
+    setLoading(true);
+    try {
+      const result = await window.api.syncTranscripts(project.id);
+      if (result.success) {
+        loadMedia();
+        alert(`Sync complete!\nTotal files: ${result.totalFiles}\nMatched: ${result.matched}\nProcessed: ${result.processed}`);
+      }
+    } catch (error) {
+      console.error('Error syncing transcripts:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAssetClick = (asset, event) => {
+    event.stopPropagation();
+    const newSelection = new Set(selectedAssets);
+
+    // Filter media to only include visible items in current bin
+    const visibleMedia = currentBin
+      ? mediaAssets.filter(a => a.bin_id === currentBin.id)
+      : mediaAssets.filter(a => !a.bin_id);
+
+    if (event.shiftKey && lastClickedAssetId) {
+      // Shift-click: range selection from last clicked to current
+      const lastIndex = visibleMedia.findIndex(a => a.id === lastClickedAssetId);
+      const currentIndex = visibleMedia.findIndex(a => a.id === asset.id);
+
+      if (lastIndex !== -1 && currentIndex !== -1) {
+        const startIndex = Math.min(lastIndex, currentIndex);
+        const endIndex = Math.max(lastIndex, currentIndex);
+
+        // Select all items in the range
+        for (let i = startIndex; i <= endIndex; i++) {
+          newSelection.add(visibleMedia[i].id);
+        }
+      }
+
+      // Clear inspector when multiple items are selected
+      if (newSelection.size > 1) {
+        setSelectedAsset(null);
+        setTranscriptSegments([]);
+      }
+    } else if (event.ctrlKey || event.metaKey) {
+      // Ctrl/Cmd-click: toggle item in selection
+      if (newSelection.has(asset.id)) {
+        newSelection.delete(asset.id);
+
+        // Update inspector based on remaining selection
+        if (newSelection.size === 0) {
+          setSelectedAsset(null);
+          setTranscriptSegments([]);
+        } else if (newSelection.size === 1) {
+          // Show the remaining item in inspector
+          const remainingId = Array.from(newSelection)[0];
+          const remainingAsset = mediaAssets.find(a => a.id === remainingId);
+          if (remainingAsset) {
+            setSelectedAsset(remainingAsset);
+          }
+        } else {
+          // Multiple items, clear inspector
+          setSelectedAsset(null);
+          setTranscriptSegments([]);
+        }
+      } else {
+        newSelection.add(asset.id);
+
+        // Clear inspector when multiple items are selected
+        if (newSelection.size > 1) {
+          setSelectedAsset(null);
+          setTranscriptSegments([]);
+        } else {
+          setSelectedAsset(asset);
+        }
+      }
+
+      // Update anchor for future shift-clicks
+      setLastClickedAssetId(asset.id);
+    } else {
+      // Regular click: select for inspector AND check it
+      setSelectedAsset(asset);
+      setLastClickedAssetId(asset.id);
+      newSelection.clear();
+      newSelection.add(asset.id);
+    }
+
+    setSelectedAssets(newSelection);
+  };
+
+  const toggleAssetSelection = (assetId, event) => {
+    event.stopPropagation();
+    const newSelection = new Set(selectedAssets);
+    if (newSelection.has(assetId)) {
+      newSelection.delete(assetId);
+    } else {
+      newSelection.add(assetId);
+    }
+    setSelectedAssets(newSelection);
+  };
+
+  const handleDeleteSelected = async () => {
+    if (selectedAssets.size === 0) return;
+
+    const confirmed = confirm(
+      `Are you sure you want to delete ${selectedAssets.size} selected ${selectedAssets.size === 1 ? 'asset' : 'assets'}?\n\nThis action cannot be undone.`
+    );
+
+    if (!confirmed) return;
+
+    setLoading(true);
+    try {
+      const assetIds = Array.from(selectedAssets);
+      const result = await window.api.deleteMedia(assetIds);
+
+      if (result.success) {
+        setSelectedAssets(new Set());
+        setSelectedAsset(null);
+        loadMedia();
+      }
+    } catch (error) {
+      console.error('Error deleting media:', error);
+      alert('Error deleting media: ' + error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCreateBin = async (binName, parentId = null, colour = 'grey') => {
+    try {
+      const result = await window.api.createBin(project.id, binName, parentId, colour);
+      if (result.success) {
+        loadBins();
+        setShowBinModal(false);
+      }
+    } catch (error) {
+      console.error('Error creating bin:', error);
+      alert('Error creating bin: ' + error.message);
+    }
+  };
+
+  const handleDeleteBin = async (binId, mediaCount) => {
+    if (mediaCount > 0) {
+      const choice = confirm(
+        `This bin contains ${mediaCount} ${mediaCount === 1 ? 'asset' : 'assets'}.\n\nClick OK to move them to Root Bin.\nClick Cancel to delete them permanently.`
+      );
+
+      try {
+        await window.api.deleteBin(binId, !choice);
+        loadBins();
+        loadMedia();
+      } catch (error) {
+        console.error('Error deleting bin:', error);
+        alert('Error deleting bin: ' + error.message);
+      }
+    } else {
+      const confirmed = confirm('Delete this bin?');
+      if (!confirmed) return;
+
+      try {
+        await window.api.deleteBin(binId, false);
+        loadBins();
+      } catch (error) {
+        console.error('Error deleting bin:', error);
+        alert('Error deleting bin: ' + error.message);
+      }
+    }
+  };
+
+  const handleRenameBin = async (binId, currentName) => {
+    const newName = prompt('Enter new bin name:', currentName);
+    if (!newName || newName === currentName) return;
+
+    try {
+      await window.api.renameBin(binId, newName);
+      loadBins();
+    } catch (error) {
+      console.error('Error renaming bin:', error);
+      alert('Error renaming bin: ' + error.message);
+    }
+  };
+
+  const handleMediaContextMenu = (e, asset) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      type: 'media',
+      data: asset
+    });
+  };
+
+  const handleDeleteMedia = async (mediaId) => {
+    const confirmed = confirm('Are you sure you want to delete this media asset?\n\nThis action cannot be undone.');
+    if (!confirmed) return;
+
+    setLoading(true);
+    try {
+      const result = await window.api.deleteMedia(mediaId);
+      if (result.success) {
+        setSelectedAsset(null);
+        loadMedia();
+      }
+    } catch (error) {
+      console.error('Error deleting media:', error);
+      alert('Error deleting media: ' + error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMoveToBin = async (mediaId, binId) => {
+    try {
+      // Check if the asset being moved is part of a multi-selection
+      const assetsToMove = selectedAssets.has(mediaId) && selectedAssets.size > 1
+        ? Array.from(selectedAssets)
+        : [mediaId];
+
+      // Move all selected assets
+      for (const id of assetsToMove) {
+        await window.api.moveMediaToBin(id, binId);
+      }
+
+      // Clear selection and reload
+      if (assetsToMove.length > 1) {
+        setSelectedAssets(new Set());
+      }
+      loadMedia();
+      setContextMenu(null);
+    } catch (error) {
+      console.error('Error moving media to bin:', error);
+      alert('Error moving media to bin: ' + error.message);
+    }
+  };
+
+  const handleBinContextMenu = (e, bin) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      type: 'bin',
+      data: bin
+    });
+  };
+
+  // Filter media and bins based on current selection
+  const filteredMedia = currentBin
+    ? mediaAssets.filter(asset => asset.bin_id === currentBin.id)
+    : mediaAssets.filter(asset => !asset.bin_id);
+
+  const childBins = currentBin
+    ? bins.filter(bin => bin.parent_id === currentBin.id)
+    : bins.filter(bin => !bin.parent_id);
+
+  return (
+    <>
+      {/* Top Bar */}
+      <div className="h-14 bg-resolvePanel border-b border-resolveBorder flex items-center justify-between px-6">
+        <div className="flex items-center space-x-4">
+          <button
+            onClick={onBack}
+            className="px-3 py-1.5 bg-resolveBg border border-resolveBorder hover:border-resolveAccent text-sm"
+          >
+            ← Back
+          </button>
+          <h2 className="text-lg font-bold text-resolveAccent">{project.name}</h2>
+          <span className="text-xs text-resolveTextMuted">Media Pool</span>
+        </div>
+
+        <div className="flex items-center space-x-3">
+          {selectedAssets.size > 0 && (
+            <span className="text-sm text-resolveTextDim">
+              {selectedAssets.size} selected
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* Bins Panel */}
+        <BinsPanel
+          bins={bins}
+          currentBin={currentBin}
+          onSelectBin={setCurrentBin}
+          onDeleteBin={handleDeleteBin}
+          onRenameBin={handleRenameBin}
+          onMoveToBin={handleMoveToBin}
+          onCreateBin={() => setShowBinModal(true)}
+        />
+
+        {/* Media Grid */}
+        <div className="flex-1 bg-resolveBg overflow-hidden flex flex-col relative">
+          {/* Breadcrumb Navigation */}
+          <div className="h-10 bg-resolvePanel border-b border-resolveBorder flex items-center justify-between px-4 text-sm flex-shrink-0">
+            <div className="flex items-center space-x-2">
+              <button
+                onClick={() => setCurrentBin(null)}
+                className={`hover:text-resolveAccent transition-colors ${!currentBin ? 'text-resolveAccent font-semibold' : 'text-resolveTextDim'}`}
+              >
+                Root
+              </button>
+              {currentBin && (
+                <>
+                  <span className="text-resolveTextMuted">/</span>
+                  <span className="text-resolveAccent font-semibold">{currentBin.name}</span>
+                </>
+              )}
+            </div>
+            <div className="flex items-center space-x-2">
+              {/* Import Media Button */}
+              <button
+                onClick={handleImport}
+                className="w-7 h-7 flex items-center justify-center bg-resolvePanel border border-resolveBorder hover:border-resolveAccent hover:text-resolveAccent rounded text-lg leading-none transition-colors group relative"
+                title="Import Media"
+              >
+                +
+                <span className="absolute right-0 top-full mt-1 px-2 py-1 bg-resolveBg border border-resolveBorder rounded text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
+                  Import Media
+                </span>
+              </button>
+              {/* Sync Transcripts Button */}
+              <button
+                onClick={handleSyncTranscripts}
+                disabled={loading}
+                className="w-7 h-7 flex items-center justify-center bg-resolvePanel border border-resolveBorder hover:border-resolveAccent hover:text-resolveAccent rounded transition-colors group relative disabled:opacity-50"
+                title="Sync Transcripts"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                <span className="absolute right-0 top-full mt-1 px-2 py-1 bg-resolveBg border border-resolveBorder rounded text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
+                  {loading ? 'Syncing...' : 'Sync Transcripts'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4">
+            {filteredMedia.length === 0 && childBins.length === 0 && !loading ? (
+              <div className="flex items-center justify-center h-64 text-resolveTextMuted">
+                No media imported yet. Click "Import Media" to get started.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+                {/* Child Bins */}
+                {childBins.map((bin) => (
+                  <BinItem
+                    key={bin.id}
+                    bin={bin}
+                    onNavigate={() => setCurrentBin(bin)}
+                    onContextMenu={(e) => handleBinContextMenu(e, bin)}
+                    onDrop={handleMoveToBin}
+                  />
+                ))}
+
+                {/* Media Assets */}
+                {filteredMedia.map((asset) => (
+                  <MediaItem
+                    key={asset.id}
+                    asset={asset}
+                    isSelected={selectedAsset?.id === asset.id}
+                    isChecked={selectedAssets.has(asset.id)}
+                    onSelect={(e) => handleAssetClick(asset, e)}
+                    onToggleSelect={(e) => toggleAssetSelection(asset.id, e)}
+                    onContextMenu={(e) => handleMediaContextMenu(e, asset)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Context Menu for Media */}
+          {contextMenu && contextMenu.type === 'media' && (
+            <ContextMenu
+              x={contextMenu.x}
+              y={contextMenu.y}
+              onClose={() => setContextMenu(null)}
+              items={[
+                {
+                  label: 'Move to Bin',
+                  submenu: [
+                    { label: 'Root Bin', onClick: () => handleMoveToBin(contextMenu.data.id, null) },
+                    ...bins.map(bin => ({
+                      label: bin.name,
+                      onClick: () => handleMoveToBin(contextMenu.data.id, bin.id)
+                    }))
+                  ]
+                },
+                {
+                  label: selectedAssets.size > 1 && selectedAssets.has(contextMenu.data.id)
+                    ? `Delete ${selectedAssets.size} Selected`
+                    : 'Delete',
+                  onClick: () => {
+                    if (selectedAssets.size > 1 && selectedAssets.has(contextMenu.data.id)) {
+                      handleDeleteSelected();
+                    } else {
+                      handleDeleteMedia(contextMenu.data.id);
+                    }
+                    setContextMenu(null);
+                  },
+                  danger: true
+                }
+              ]}
+            />
+          )}
+
+          {/* Context Menu for Bins in Grid */}
+          {contextMenu && contextMenu.type === 'bin' && (
+            <ContextMenu
+              x={contextMenu.x}
+              y={contextMenu.y}
+              onClose={() => setContextMenu(null)}
+              items={[
+                { label: 'Open', onClick: () => { setCurrentBin(contextMenu.data); setContextMenu(null); } },
+                { label: 'Rename', onClick: () => { handleRenameBin(contextMenu.data.id, contextMenu.data.name); setContextMenu(null); } },
+                { label: 'Delete', onClick: () => { handleDeleteBin(contextMenu.data.id, 0); setContextMenu(null); }, danger: true }
+              ]}
+            />
+          )}
+        </div>
+
+        {/* Inspector Panel */}
+        <div className="w-96 bg-resolvePanel border-l border-resolveBorder flex flex-col">
+          <div className="h-12 bg-resolvePanelLight border-b border-resolveBorder flex items-center px-4">
+            <h3 className="text-sm font-semibold text-resolveTextDim uppercase">Inspector</h3>
+          </div>
+
+          {selectedAsset ? (
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Video Preview */}
+              <VideoPlayer videoPath={selectedAsset.file_path} />
+
+              {/* File Info */}
+              <div>
+                <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">File Information</h4>
+                <div className="space-y-1.5 text-xs">
+                  <InfoRow label="Name" value={selectedAsset.file_name} />
+                  <InfoRow label="Path" value={selectedAsset.file_path} className="truncate" />
+                  <InfoRow label="Type" value={selectedAsset.media_type} />
+                  <InfoRow label="Size" value={formatFileSize(selectedAsset.file_size)} />
+                  <InfoRow label="Created" value={new Date(selectedAsset.date_created).toLocaleString()} />
+                </div>
+              </div>
+
+              {/* Technical Metadata */}
+              <div>
+                <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Technical Metadata</h4>
+                <div className="space-y-1.5 text-xs">
+                  <InfoRow label="Resolution" value={`${selectedAsset.width} × ${selectedAsset.height}`} />
+                  <InfoRow label="Frame Rate" value={`${selectedAsset.fps?.toFixed(3)} fps`} />
+                  <InfoRow label="Duration" value={formatDuration(selectedAsset.duration)} />
+                  <InfoRow label="Start TC" value={selectedAsset.file_start_tc} />
+                  <InfoRow label="Total Frames" value={Math.floor(selectedAsset.total_frames)} />
+                  <InfoRow label="Audio Channels" value={selectedAsset.audio_channels || 0} />
+                </div>
+              </div>
+
+              {/* Transcript */}
+              {selectedAsset.has_transcript === 1 && (
+                <div>
+                  <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">
+                    Transcript ({transcriptSegments.length} segments)
+                  </h4>
+                  <div className="bg-resolveBg rounded p-3 max-h-96 overflow-y-auto space-y-3">
+                    {transcriptSegments.map((segment) => (
+                      <div key={segment.id} className="text-xs">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-semibold text-resolveAccent text-xxs">
+                            {segment.speaker}
+                          </span>
+                          <span className="text-xxs text-resolveTextMuted">
+                            {segment.time_in} → {segment.time_out}
+                          </span>
+                        </div>
+                        <p className="text-resolveTextDim leading-relaxed">
+                          {segment.segment_text}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedAsset.has_transcript === 0 && (
+                <div className="bg-resolveBg rounded p-4 text-center text-xs text-resolveTextMuted">
+                  No transcript linked. Ensure a matching .srtx file exists in the transcripts folder.
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-sm text-resolveTextMuted">
+              Select a media asset to view details
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Status Bar */}
+      <div className="h-8 bg-black border-t border-resolveBorder flex items-center justify-between px-6 text-xs text-resolveTextMuted">
+        <span>Story Graph Forensic Engine</span>
+        <span className="text-resolveAccent font-semibold">
+          {mediaAssets.length} {mediaAssets.length === 1 ? 'Asset' : 'Assets'} |
+          {' '}{mediaAssets.filter(a => a.has_transcript === 1).length} Transcribed
+        </span>
+      </div>
+
+      {/* Bin Creation Modal */}
+      {showBinModal && (
+        <BinModal
+          onClose={() => setShowBinModal(false)}
+          onCreate={handleCreateBin}
+          bins={bins}
+        />
+      )}
+    </>
+  );
+}
+
+// =============================================================================
+// BIN ITEM COMPONENT (for grid view)
+// =============================================================================
+
+function BinItem({ bin, onNavigate, onContextMenu, onDrop }) {
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setIsDragOver(false);
+
+    const mediaId = e.dataTransfer.getData('mediaId');
+    if (mediaId && onDrop) {
+      onDrop(mediaId, bin.id);
+    }
+  };
+
+  return (
+    <div
+      onDoubleClick={onNavigate}
+      onContextMenu={onContextMenu}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`media-item cursor-pointer relative hover:border-resolveAccent transition-all ${
+        isDragOver ? 'border-resolveAccent ring-2 ring-resolveAccent bg-resolvePanelLight' : ''
+      }`}
+    >
+      <div
+        className="aspect-video bg-resolvePanel flex flex-col items-center justify-center relative"
+        onClick={onNavigate}
+      >
+        <span className="text-5xl mb-2">📁</span>
+        <span className="text-xs text-resolveTextDim">Bin</span>
+        {isDragOver && (
+          <div className="absolute inset-0 bg-resolveAccent bg-opacity-20 flex items-center justify-center">
+            <span className="text-xs text-resolveAccent font-semibold">Drop here</span>
+          </div>
+        )}
+      </div>
+
+      <div className="p-2 space-y-1">
+        <div className="text-xs font-medium truncate text-resolveAccent" title={bin.name}>
+          {bin.name}
+        </div>
+        <div className="text-xxs text-resolveTextMuted">
+          {bin.mediaCount || 0} items
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// MEDIA ITEM COMPONENT
+// =============================================================================
+
+function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onContextMenu }) {
+  const [thumbnailUrl, setThumbnailUrl] = useState(null);
+  const [thumbnailLoading, setThumbnailLoading] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
+  useEffect(() => {
+    if (asset.thumbnail_path) {
+      loadThumbnail();
+    }
+  }, [asset.thumbnail_path]);
+
+  const loadThumbnail = async () => {
+    setThumbnailLoading(true);
+    try {
+      const dataUrl = await window.api.getImageDataUrl(asset.thumbnail_path);
+      setThumbnailUrl(dataUrl);
+    } catch (error) {
+      console.error('Error loading thumbnail:', error);
+    } finally {
+      setThumbnailLoading(false);
+    }
+  };
+
+  const handleDragStart = (e) => {
+    e.dataTransfer.setData('mediaId', asset.id);
+    e.dataTransfer.effectAllowed = 'move';
+    setIsDragging(true);
+  };
+
+  const handleDragEnd = () => {
+    setIsDragging(false);
+  };
+
+  return (
+    <div
+      draggable
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+      onContextMenu={onContextMenu}
+      className={`media-item cursor-pointer relative ${
+        isSelected ? 'border-resolveAccent shadow-lg' : ''
+      } ${isChecked ? 'ring-2 ring-resolveAccent' : ''} ${
+        isDragging ? 'opacity-50' : ''
+      }`}
+    >
+      {/* Selection Checkbox */}
+      <div
+        className="absolute top-2 left-2 z-10"
+        onClick={onToggleSelect}
+      >
+        <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${
+          isChecked
+            ? 'bg-resolveAccent border-resolveAccent'
+            : 'bg-black bg-opacity-50 border-gray-400 hover:border-resolveAccent'
+        }`}>
+          {isChecked && (
+            <svg className="w-3 h-3 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+            </svg>
+          )}
+        </div>
+      </div>
+
+      {/* Thumbnail */}
+      <div
+        className="aspect-video bg-black flex items-center justify-center relative overflow-hidden"
+        onClick={(e) => onSelect(e)}
+      >
+        {thumbnailLoading ? (
+          <span className="text-resolveTextMuted text-xs">Loading...</span>
+        ) : thumbnailUrl ? (
+          <img
+            src={thumbnailUrl}
+            alt={asset.clean_name}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <span className="text-resolveTextMuted text-xs">🎬</span>
+        )}
+
+        {/* Transcript Indicator */}
+        {asset.has_transcript === 1 && (
+          <div className="absolute top-2 right-2">
+            <div className="transcript-dot"></div>
+          </div>
+        )}
+
+        {/* Duration Badge */}
+        <div className="absolute bottom-1 right-1 bg-black bg-opacity-80 px-1.5 py-0.5 text-xxs">
+          {formatDuration(asset.duration)}
+        </div>
+      </div>
+
+      {/* Info */}
+      <div className="p-2 space-y-1">
+        <div className="text-xs font-medium truncate" title={asset.clean_name}>
+          {asset.clean_name}
+        </div>
+        <div className="flex items-center justify-between text-xxs text-resolveTextMuted">
+          <span>{asset.fps?.toFixed(2)} fps</span>
+          <span>{asset.width}x{asset.height}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// VIDEO PLAYER COMPONENT
+// =============================================================================
+
+function VideoPlayer({ videoPath }) {
+  const videoRef = useRef(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [seeking, setSeeking] = useState(false);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const handleLoadedMetadata = () => {
+      setDuration(video.duration);
+    };
+
+    const handleTimeUpdate = () => {
+      if (!seeking) {
+        setCurrentTime(video.currentTime);
+      }
+    };
+
+    const handleEnded = () => {
+      setIsPlaying(false);
+    };
+
+    video.addEventListener('loadedmetadata', handleLoadedMetadata);
+    video.addEventListener('timeupdate', handleTimeUpdate);
+    video.addEventListener('ended', handleEnded);
+
+    return () => {
+      video.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      video.removeEventListener('timeupdate', handleTimeUpdate);
+      video.removeEventListener('ended', handleEnded);
+    };
+  }, [seeking]);
+
+  const togglePlayPause = () => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (isPlaying) {
+      video.pause();
+    } else {
+      video.play();
+    }
+    setIsPlaying(!isPlaying);
+  };
+
+  const handleScrubberChange = (e) => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const newTime = parseFloat(e.target.value);
+    setCurrentTime(newTime);
+    video.currentTime = newTime;
+  };
+
+  const handleScrubberMouseDown = () => {
+    setSeeking(true);
+  };
+
+  const handleScrubberMouseUp = () => {
+    setSeeking(false);
+  };
+
+  const formatTimecode = (seconds) => {
+    if (isNaN(seconds)) return '00:00:00:00';
+
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.floor(seconds % 60);
+    const f = Math.floor((seconds % 1) * 25); // Assuming 25fps for frame count
+
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`;
+  };
+
+  return (
+    <div className="bg-black rounded">
+      {/* Video Display */}
+      <div className="aspect-video bg-black flex items-center justify-center relative">
+        <video
+          ref={videoRef}
+          src={`file://${videoPath}`}
+          className="w-full h-full object-contain"
+          preload="metadata"
+        />
+      </div>
+
+      {/* Controls */}
+      <div className="bg-resolvePanel p-3 space-y-2">
+        {/* Scrubber Bar */}
+        <div className="relative">
+          <input
+            type="range"
+            min="0"
+            max={duration || 0}
+            step="0.01"
+            value={currentTime}
+            onChange={handleScrubberChange}
+            onMouseDown={handleScrubberMouseDown}
+            onMouseUp={handleScrubberMouseUp}
+            className="w-full h-1 bg-resolveTextMuted rounded-lg appearance-none cursor-pointer"
+            style={{
+              background: `linear-gradient(to right, #06b6d4 0%, #06b6d4 ${(currentTime / duration) * 100}%, #737373 ${(currentTime / duration) * 100}%, #737373 100%)`
+            }}
+          />
+        </div>
+
+        {/* Bottom Controls */}
+        <div className="flex items-center justify-between">
+          {/* Left: Play/Pause Button */}
+          <button
+            onClick={togglePlayPause}
+            className="w-8 h-8 flex items-center justify-center bg-resolveBg hover:bg-resolveAccent hover:text-black rounded transition-colors"
+          >
+            {isPlaying ? (
+              // Pause Icon
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z"/>
+              </svg>
+            ) : (
+              // Play Icon
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z"/>
+              </svg>
+            )}
+          </button>
+
+          {/* Right: Timecode Display */}
+          <div className="flex items-center space-x-2 text-xs font-mono">
+            <span className="text-resolveAccent">{formatTimecode(currentTime)}</span>
+            <span className="text-resolveTextMuted">/</span>
+            <span className="text-resolveTextDim">{formatTimecode(duration)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// BINS PANEL
+// =============================================================================
+
+function BinsPanel({ bins, currentBin, onSelectBin, onDeleteBin, onRenameBin, onMoveToBin, onCreateBin }) {
+  const [contextMenu, setContextMenu] = useState(null);
+  const [dragOverBin, setDragOverBin] = useState(null);
+
+  const handleBinContextMenu = (e, bin) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      bin: bin
+    });
+  };
+
+  const getBinMediaCount = (bin) => {
+    // This would need to be calculated from media assets
+    return 0;
+  };
+
+  const handleDragOver = (e, binId) => {
+    e.preventDefault();
+    setDragOverBin(binId);
+  };
+
+  const handleDragLeave = () => {
+    setDragOverBin(null);
+  };
+
+  const handleDrop = (e, binId) => {
+    e.preventDefault();
+    setDragOverBin(null);
+
+    const mediaId = e.dataTransfer.getData('mediaId');
+    if (mediaId && onMoveToBin) {
+      onMoveToBin(mediaId, binId);
+    }
+  };
+
+  const renderBin = (bin, level = 0) => {
+    const childBins = bins.filter(b => b.parent_id === bin.id);
+    const isSelected = currentBin?.id === bin.id;
+    const isDragOver = dragOverBin === bin.id;
+
+    return (
+      <div key={bin.id}>
+        <div
+          onClick={() => onSelectBin(bin)}
+          onContextMenu={(e) => handleBinContextMenu(e, bin)}
+          onDragOver={(e) => handleDragOver(e, bin.id)}
+          onDragLeave={handleDragLeave}
+          onDrop={(e) => handleDrop(e, bin.id)}
+          className={`flex items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-resolvePanelLight ${
+            isSelected ? 'bg-resolvePanelLight border-l-2 border-resolveAccent' : ''
+          } ${isDragOver ? 'bg-resolveAccent bg-opacity-20' : ''}`}
+          style={{ paddingLeft: `${12 + level * 16}px` }}
+        >
+          <span className="mr-2">📁</span>
+          <span className="flex-1 truncate">{bin.name}</span>
+        </div>
+        {childBins.map(child => renderBin(child, level + 1))}
+      </div>
+    );
+  };
+
+  const rootBins = bins.filter(b => !b.parent_id);
+
+  return (
+    <div className="w-64 bg-resolvePanel border-r border-resolveBorder flex flex-col relative">
+      <div className="h-12 bg-resolvePanelLight border-b border-resolveBorder flex items-center justify-between px-4">
+        <h3 className="text-sm font-semibold text-resolveTextDim uppercase">Bins</h3>
+        <button
+          onClick={onCreateBin}
+          className="w-6 h-6 flex items-center justify-center bg-resolvePanel border border-resolveBorder hover:border-resolveAccent hover:text-resolveAccent rounded text-lg leading-none transition-colors group relative"
+          title="Create Bin"
+        >
+          +
+          <span className="absolute left-full ml-2 px-2 py-1 bg-resolveBg border border-resolveBorder rounded text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
+            Create Bin
+          </span>
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        {/* Root Bin */}
+        <div
+          onClick={() => onSelectBin(null)}
+          onDragOver={(e) => handleDragOver(e, null)}
+          onDragLeave={handleDragLeave}
+          onDrop={(e) => handleDrop(e, null)}
+          className={`flex items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-resolvePanelLight ${
+            !currentBin ? 'bg-resolvePanelLight border-l-2 border-resolveAccent' : ''
+          } ${dragOverBin === null ? 'bg-resolveAccent bg-opacity-20' : ''}`}
+        >
+          <span className="mr-2">📂</span>
+          <span className="flex-1">Root Bin</span>
+        </div>
+
+        {/* User Bins */}
+        {rootBins.map(bin => renderBin(bin))}
+
+        {bins.length === 0 && (
+          <div className="p-4 text-center text-xs text-resolveTextMuted">
+            No bins created yet
+          </div>
+        )}
+      </div>
+
+      {/* Context Menu */}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          items={[
+            { label: 'Rename', onClick: () => { onRenameBin(contextMenu.bin.id, contextMenu.bin.name); setContextMenu(null); } },
+            { label: 'Delete', onClick: () => { onDeleteBin(contextMenu.bin.id, getBinMediaCount(contextMenu.bin)); setContextMenu(null); }, danger: true }
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+// =============================================================================
+// BIN CREATION MODAL
+// =============================================================================
+
+function BinModal({ onClose, onCreate, bins }) {
+  const [binName, setBinName] = useState('');
+  const [parentId, setParentId] = useState(null);
+  const [colour, setColour] = useState('grey');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!binName.trim()) {
+      alert('Bin name is required');
+      return;
+    }
+    onCreate(binName, parentId, colour);
+  };
+
+  return (
+    <div className="modal-overlay flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-resolvePanel border border-resolveBorder rounded-lg shadow-2xl w-full max-w-md slide-up" onClick={(e) => e.stopPropagation()}>
+        <div className="bg-resolvePanelLight border-b border-resolveBorder px-6 py-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-resolveAccent">Create New Bin</h2>
+          <button
+            onClick={onClose}
+            className="text-resolveTextMuted hover:text-resolveText text-xl leading-none"
+          >
+            ×
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Bin Name *
+            </label>
+            <input
+              type="text"
+              value={binName}
+              onChange={(e) => setBinName(e.target.value)}
+              className="w-full"
+              placeholder="Enter bin name"
+              autoFocus
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Parent Bin
+            </label>
+            <select
+              value={parentId || ''}
+              onChange={(e) => setParentId(e.target.value || null)}
+              className="w-full"
+            >
+              <option value="">Root Bin</option>
+              {bins.map(bin => (
+                <option key={bin.id} value={bin.id}>{bin.name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Colour
+            </label>
+            <select
+              value={colour}
+              onChange={(e) => setColour(e.target.value)}
+              className="w-full"
+            >
+              <option value="grey">Grey</option>
+              <option value="blue">Blue</option>
+              <option value="green">Green</option>
+              <option value="red">Red</option>
+              <option value="yellow">Yellow</option>
+              <option value="purple">Purple</option>
+            </select>
+          </div>
+
+          <div className="flex justify-end space-x-3 pt-4 border-t border-resolveBorder">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-resolvePanel border border-resolveBorder hover:border-resolveTextDim text-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 bg-resolveAccent hover:bg-resolveAccentHover text-black font-semibold text-sm rounded"
+            >
+              Create Bin
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// CONTEXT MENU
+// =============================================================================
+
+function ContextMenu({ x, y, items, onClose }) {
+  const [submenuOpen, setSubmenuOpen] = useState(null);
+
+  return (
+    <div
+      className="fixed bg-resolvePanel border border-resolveBorder rounded shadow-2xl py-1 z-50 min-w-40"
+      style={{ left: x, top: y }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {items.map((item, index) => (
+        <div key={index} className="relative">
+          {item.submenu ? (
+            <>
+              <button
+                onMouseEnter={() => setSubmenuOpen(index)}
+                className="w-full text-left px-4 py-2 text-sm hover:bg-resolvePanelLight transition-colors text-resolveText flex items-center justify-between"
+              >
+                {item.label}
+                <span className="ml-2">▶</span>
+              </button>
+              {submenuOpen === index && (
+                <div
+                  className="absolute left-full top-0 ml-1 bg-resolvePanel border border-resolveBorder rounded shadow-2xl py-1 min-w-40 max-h-64 overflow-y-auto"
+                  onMouseLeave={() => setSubmenuOpen(null)}
+                >
+                  {item.submenu.map((subitem, subindex) => (
+                    <button
+                      key={subindex}
+                      onClick={subitem.onClick}
+                      className="w-full text-left px-4 py-2 text-sm hover:bg-resolvePanelLight transition-colors text-resolveText"
+                    >
+                      {subitem.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <button
+              onClick={item.onClick}
+              className={`w-full text-left px-4 py-2 text-sm hover:bg-resolvePanelLight transition-colors ${
+                item.danger ? 'text-resolveError hover:text-white hover:bg-resolveError' : 'text-resolveText'
+              }`}
+            >
+              {item.label}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// =============================================================================
+// PROJECT SETTINGS MODAL
+// =============================================================================
+
+function ProjectSettingsModal({ project, onClose, onUpdated }) {
+  const [formData, setFormData] = useState({
+    name: project.name || '',
+    client_name: project.client_name || '',
+    company_name: project.company_name || '',
+    description: project.description || '',
+    default_fps: project.default_fps || 25.0,
+    default_resolution: project.default_resolution || '1920x1080',
+    transcripts_folder_path: project.transcripts_folder_path || '',
+    image_path: project.image_path || '',
+    status: project.status || 'Active'
+  });
+  const [imagePreview, setImagePreview] = useState(null);
+
+  useEffect(() => {
+    if (project.image_path) {
+      loadImagePreview();
+    }
+  }, [project.image_path]);
+
+  const loadImagePreview = async () => {
+    try {
+      const dataUrl = await window.api.getImageDataUrl(project.image_path);
+      setImagePreview(dataUrl);
+    } catch (error) {
+      console.error('Error loading image preview:', error);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+
+    if (!formData.name.trim()) {
+      alert('Project name is required');
+      return;
+    }
+
+    try {
+      const updates = {
+        name: formData.name,
+        client_name: formData.client_name,
+        company_name: formData.company_name,
+        description: formData.description,
+        default_fps: formData.default_fps,
+        default_resolution: formData.default_resolution,
+        transcripts_folder_path: formData.transcripts_folder_path,
+        image_path: formData.image_path,
+        status: formData.status
+      };
+
+      await window.api.updateProject(project.id, updates);
+      onUpdated();
+    } catch (error) {
+      console.error('Error updating project:', error);
+      alert('Error updating project: ' + error.message);
+    }
+  };
+
+  const selectTranscriptsFolder = async () => {
+    const folder = await window.api.selectTranscriptsFolder();
+    if (folder) {
+      setFormData({ ...formData, transcripts_folder_path: folder });
+    }
+  };
+
+  const selectImage = async () => {
+    const image = await window.api.selectProjectImage();
+    if (image) {
+      setFormData({ ...formData, image_path: image });
+      const dataUrl = await window.api.getImageDataUrl(image);
+      setImagePreview(dataUrl);
+    }
+  };
+
+  return (
+    <div className="modal-overlay flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-resolvePanel border border-resolveBorder rounded-lg shadow-2xl w-full max-w-2xl slide-up" onClick={(e) => e.stopPropagation()}>
+        <div className="bg-resolvePanelLight border-b border-resolveBorder px-6 py-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-resolveAccent">Project Settings</h2>
+          <button
+            onClick={onClose}
+            className="text-resolveTextMuted hover:text-resolveText text-xl leading-none"
+          >
+            ×
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Project Name *
+              </label>
+              <input
+                type="text"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full"
+                placeholder="Enter project name"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Status
+              </label>
+              <select
+                value={formData.status}
+                onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                className="w-full"
+              >
+                <option value="Active">Active</option>
+                <option value="Archived">Archived</option>
+                <option value="Completed">Completed</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Client Name
+              </label>
+              <input
+                type="text"
+                value={formData.client_name}
+                onChange={(e) => setFormData({ ...formData, client_name: e.target.value })}
+                className="w-full"
+                placeholder="Client or organization"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Company Name
+              </label>
+              <input
+                type="text"
+                value={formData.company_name}
+                onChange={(e) => setFormData({ ...formData, company_name: e.target.value })}
+                className="w-full"
+                placeholder="Production company"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Description
+            </label>
+            <textarea
+              value={formData.description}
+              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              className="w-full h-20 resize-none"
+              placeholder="Project description"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Default FPS
+              </label>
+              <select
+                value={formData.default_fps}
+                onChange={(e) => setFormData({ ...formData, default_fps: parseFloat(e.target.value) })}
+                className="w-full"
+              >
+                <option value="23.976">23.976</option>
+                <option value="24">24</option>
+                <option value="25">25</option>
+                <option value="29.97">29.97</option>
+                <option value="30">30</option>
+                <option value="50">50</option>
+                <option value="59.94">59.94</option>
+                <option value="60">60</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Default Resolution
+              </label>
+              <select
+                value={formData.default_resolution}
+                onChange={(e) => setFormData({ ...formData, default_resolution: e.target.value })}
+                className="w-full"
+              >
+                <option value="1920x1080">1920x1080 (HD)</option>
+                <option value="3840x2160">3840x2160 (4K UHD)</option>
+                <option value="4096x2160">4096x2160 (4K DCI)</option>
+                <option value="1280x720">1280x720 (HD 720p)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Transcripts Folder
+            </label>
+            <div className="flex space-x-2">
+              <input
+                type="text"
+                value={formData.transcripts_folder_path}
+                onChange={(e) => setFormData({ ...formData, transcripts_folder_path: e.target.value })}
+                className="flex-1"
+                placeholder="/path/to/transcripts"
+              />
+              <button
+                type="button"
+                onClick={selectTranscriptsFolder}
+                className="px-3 py-1.5 bg-resolvePanel border border-resolveBorder hover:border-resolveAccent text-sm"
+              >
+                Browse
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Project Image
+            </label>
+            <div className="flex space-x-2">
+              <input
+                type="text"
+                value={formData.image_path}
+                onChange={(e) => setFormData({ ...formData, image_path: e.target.value })}
+                className="flex-1"
+                placeholder="/path/to/image.jpg"
+                readOnly
+              />
+              <button
+                type="button"
+                onClick={selectImage}
+                className="px-3 py-1.5 bg-resolvePanel border border-resolveBorder hover:border-resolveAccent text-sm"
+              >
+                Browse
+              </button>
+            </div>
+            {imagePreview && (
+              <div className="mt-2 p-2 bg-resolveBg rounded">
+                <img
+                  src={imagePreview}
+                  alt="Preview"
+                  className="w-full h-32 object-cover rounded"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex justify-end space-x-3 pt-4 border-t border-resolveBorder">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-resolvePanel border border-resolveBorder hover:border-resolveTextDim text-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 bg-resolveAccent hover:bg-resolveAccentHover text-black font-semibold text-sm rounded"
+            >
+              Save Changes
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// PROJECT CREATION MODAL
+// =============================================================================
+
+function ProjectModal({ onClose, onCreated }) {
+  const [formData, setFormData] = useState({
+    name: '',
+    client_name: '',
+    company_name: '',
+    description: '',
+    default_fps: 25.0,
+    default_resolution: '1920x1080',
+    transcripts_folder_path: '',
+    image_path: ''
+  });
+  const [imagePreview, setImagePreview] = useState(null);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+
+    if (!formData.name.trim()) {
+      alert('Project name is required');
+      return;
+    }
+
+    try {
+      const result = await window.api.createProject(formData);
+      if (result.success) {
+        onCreated(result.projectId);
+      }
+    } catch (error) {
+      console.error('Error creating project:', error);
+      alert('Error creating project: ' + error.message);
+    }
+  };
+
+  const selectTranscriptsFolder = async () => {
+    const folder = await window.api.selectTranscriptsFolder();
+    if (folder) {
+      setFormData({ ...formData, transcripts_folder_path: folder });
+    }
+  };
+
+  const selectImage = async () => {
+    const image = await window.api.selectProjectImage();
+    if (image) {
+      setFormData({ ...formData, image_path: image });
+      // Load preview
+      const dataUrl = await window.api.getImageDataUrl(image);
+      setImagePreview(dataUrl);
+    }
+  };
+
+  return (
+    <div className="modal-overlay flex items-center justify-center p-4">
+      <div className="bg-resolvePanel border border-resolveBorder rounded-lg shadow-2xl w-full max-w-2xl slide-up">
+        {/* Header */}
+        <div className="bg-resolvePanelLight border-b border-resolveBorder px-6 py-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-resolveAccent">Create New Project</h2>
+          <button
+            onClick={onClose}
+            className="text-resolveTextMuted hover:text-resolveText text-xl leading-none"
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Form */}
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Project Name *
+              </label>
+              <input
+                type="text"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full"
+                placeholder="Enter project name"
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Client Name
+              </label>
+              <input
+                type="text"
+                value={formData.client_name}
+                onChange={(e) => setFormData({ ...formData, client_name: e.target.value })}
+                className="w-full"
+                placeholder="Client or organization"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Company Name
+            </label>
+            <input
+              type="text"
+              value={formData.company_name}
+              onChange={(e) => setFormData({ ...formData, company_name: e.target.value })}
+              className="w-full"
+              placeholder="Production company"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Description
+            </label>
+            <textarea
+              value={formData.description}
+              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              className="w-full h-20 resize-none"
+              placeholder="Project description"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Default FPS
+              </label>
+              <select
+                value={formData.default_fps}
+                onChange={(e) => setFormData({ ...formData, default_fps: parseFloat(e.target.value) })}
+                className="w-full"
+              >
+                <option value="23.976">23.976</option>
+                <option value="24">24</option>
+                <option value="25">25</option>
+                <option value="29.97">29.97</option>
+                <option value="30">30</option>
+                <option value="50">50</option>
+                <option value="59.94">59.94</option>
+                <option value="60">60</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+                Default Resolution
+              </label>
+              <select
+                value={formData.default_resolution}
+                onChange={(e) => setFormData({ ...formData, default_resolution: e.target.value })}
+                className="w-full"
+              >
+                <option value="1920x1080">1920x1080 (HD)</option>
+                <option value="3840x2160">3840x2160 (4K UHD)</option>
+                <option value="4096x2160">4096x2160 (4K DCI)</option>
+                <option value="1280x720">1280x720 (HD 720p)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Transcripts Folder
+            </label>
+            <div className="flex space-x-2">
+              <input
+                type="text"
+                value={formData.transcripts_folder_path}
+                onChange={(e) => setFormData({ ...formData, transcripts_folder_path: e.target.value })}
+                className="flex-1"
+                placeholder="/path/to/transcripts"
+              />
+              <button
+                type="button"
+                onClick={selectTranscriptsFolder}
+                className="px-3 py-1.5 bg-resolvePanel border border-resolveBorder hover:border-resolveAccent text-sm"
+              >
+                Browse
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Project Image
+            </label>
+            <div className="flex space-x-2">
+              <input
+                type="text"
+                value={formData.image_path}
+                onChange={(e) => setFormData({ ...formData, image_path: e.target.value })}
+                className="flex-1"
+                placeholder="/path/to/image.jpg"
+                readOnly
+              />
+              <button
+                type="button"
+                onClick={selectImage}
+                className="px-3 py-1.5 bg-resolvePanel border border-resolveBorder hover:border-resolveAccent text-sm"
+              >
+                Browse
+              </button>
+            </div>
+            {imagePreview && (
+              <div className="mt-2 p-2 bg-resolveBg rounded">
+                <img
+                  src={imagePreview}
+                  alt="Preview"
+                  className="w-full h-32 object-cover rounded"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Actions */}
+          <div className="flex justify-end space-x-3 pt-4 border-t border-resolveBorder">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-resolvePanel border border-resolveBorder hover:border-resolveTextDim text-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 bg-resolveAccent hover:bg-resolveAccentHover text-black font-semibold text-sm rounded"
+            >
+              Create Project
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// UTILITY COMPONENTS
+// =============================================================================
+
+function InfoRow({ label, value, className = '' }) {
+  return (
+    <div className="flex justify-between">
+      <span className="text-resolveTextMuted">{label}:</span>
+      <span className={`text-resolveText ${className}`}>{value || '-'}</span>
+    </div>
+  );
+}
+
+// =============================================================================
+// UTILITY FUNCTIONS
+// =============================================================================
+
+function formatDuration(seconds) {
+  if (!seconds) return '0:00';
+  const sec = parseFloat(seconds);
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  const secs = Math.floor(sec % 60);
+
+  if (hours > 0) {
+    return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  }
+  return `${minutes}:${secs.toString().padStart(2, '0')}`;
+}
+
+function formatFileSize(bytes) {
+  if (!bytes) return '0 B';
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+  return `${(bytes / Math.pow(1024, i)).toFixed(2)} ${sizes[i]}`;
+}
+
+// =============================================================================
+// RENDER
+// =============================================================================
+
+const root = createRoot(document.getElementById('root'));
+root.render(<App />);

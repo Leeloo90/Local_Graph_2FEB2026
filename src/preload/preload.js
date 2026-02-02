@@ -1,0 +1,225 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+/**
+ * PRELOAD BRIDGE - Story Graph
+ * Secure IPC communication layer between Main Process and Renderer
+ * All forensic logic executes in Main, UI simply invokes via window.api
+ */
+
+contextBridge.exposeInMainWorld('api', {
+  // ==========================================================================
+  // PROJECT MANAGEMENT
+  // ==========================================================================
+
+  /**
+   * Create a new project (Script 02)
+   * @param {Object} data - Project data
+   * @returns {Promise<{success: boolean, projectId: string}>}
+   */
+  createProject: (data) => ipcRenderer.invoke('project:create', data),
+
+  /**
+   * Get all projects with item counts
+   * @returns {Promise<Array>}
+   */
+  getProjects: () => ipcRenderer.invoke('project:get-all'),
+
+  /**
+   * Get a single project by ID
+   * @param {string} projectId
+   * @returns {Promise<Object>}
+   */
+  getProject: (projectId) => ipcRenderer.invoke('project:get', projectId),
+
+  /**
+   * Update project metadata
+   * @param {string} projectId
+   * @param {Object} updates - Fields to update
+   * @returns {Promise<{success: boolean}>}
+   */
+  updateProject: (projectId, updates) => ipcRenderer.invoke('project:update', projectId, updates),
+
+  /**
+   * Delete a project and all associated data
+   * @param {string} projectId
+   * @returns {Promise<{success: boolean}>}
+   */
+  deleteProject: (projectId) => ipcRenderer.invoke('project:delete', projectId),
+
+  /**
+   * Open dialog to select transcripts folder
+   * @returns {Promise<string|null>}
+   */
+  selectTranscriptsFolder: () => ipcRenderer.invoke('project:select-transcripts-folder'),
+
+  /**
+   * Open dialog to select project image
+   * @returns {Promise<string|null>}
+   */
+  selectProjectImage: () => ipcRenderer.invoke('project:select-image'),
+
+  // ==========================================================================
+  // FORENSIC MEDIA INGEST (Script 03)
+  // ==========================================================================
+
+  /**
+   * Import media files with ffprobe analysis
+   * Opens system file picker and runs forensic scan
+   * @param {string} projectId
+   * @returns {Promise<{success: boolean, count: number, results: Array}>}
+   */
+  importMedia: (projectId) => ipcRenderer.invoke('media:import', projectId),
+
+  /**
+   * Get all media for a project
+   * @param {string} projectId
+   * @returns {Promise<Array>}
+   */
+  getMediaPool: (projectId) => ipcRenderer.invoke('media:get-all', projectId),
+
+  /**
+   * Get single media asset by ID
+   * @param {string} mediaId
+   * @returns {Promise<Object>}
+   */
+  getMedia: (mediaId) => ipcRenderer.invoke('media:get', mediaId),
+
+  /**
+   * Delete media asset(s)
+   * @param {string|string[]} mediaIds - Single ID or array of IDs
+   * @returns {Promise<{success: boolean, count: number}>}
+   */
+  deleteMedia: (mediaIds) => ipcRenderer.invoke('media:delete', mediaIds),
+
+  /**
+   * Clear all media for a project
+   * @param {string} projectId
+   * @returns {Promise<{success: boolean, count: number}>}
+   */
+  clearAllMedia: (projectId) => ipcRenderer.invoke('media:clear-all', projectId),
+
+  /**
+   * Move media to bin
+   * @param {string} mediaId
+   * @param {string} binId
+   * @returns {Promise<{success: boolean}>}
+   */
+  moveMediaToBin: (mediaId, binId) => ipcRenderer.invoke('media:move-to-bin', mediaId, binId),
+
+  // ==========================================================================
+  // TRANSCRIPT MANAGEMENT (Script 04)
+  // ==========================================================================
+
+  /**
+   * Sync all transcripts in the watch folder
+   * Matches .srtx files to media via clean_name
+   * @param {string} projectId
+   * @returns {Promise<{success: boolean, totalFiles: number, matched: number, processed: number}>}
+   */
+  syncTranscripts: (projectId) => ipcRenderer.invoke('transcript:sync', projectId),
+
+  /**
+   * Get transcript segments for an asset
+   * @param {string} assetId
+   * @returns {Promise<Array>}
+   */
+  getTranscriptSegments: (assetId) => ipcRenderer.invoke('transcript:get-segments', assetId),
+
+  /**
+   * Get words for a segment
+   * @param {string} segmentId
+   * @returns {Promise<Array>}
+   */
+  getTranscriptWords: (segmentId) => ipcRenderer.invoke('transcript:get-words', segmentId),
+
+  /**
+   * Search transcripts for a term
+   * @param {string} projectId
+   * @param {string} searchTerm
+   * @returns {Promise<Array>}
+   */
+  searchTranscripts: (projectId, searchTerm) => ipcRenderer.invoke('transcript:search', projectId, searchTerm),
+
+  // ==========================================================================
+  // BIN MANAGEMENT (Script 05 & 06)
+  // ==========================================================================
+
+  /**
+   * Create a new bin
+   * @param {string} projectId
+   * @param {string} name
+   * @param {string|null} parentId
+   * @param {string} colour
+   * @returns {Promise<{success: boolean, binId: string}>}
+   */
+  createBin: (projectId, name, parentId = null, colour = 'grey') =>
+    ipcRenderer.invoke('bin:create', projectId, name, parentId, colour),
+
+  /**
+   * Get all bins for a project
+   * @param {string} projectId
+   * @returns {Promise<Array>}
+   */
+  getBins: (projectId) => ipcRenderer.invoke('bin:get-all', projectId),
+
+  /**
+   * Delete a bin
+   * @param {string} binId
+   * @param {boolean} deleteContents - If true, delete media; if false, move to root
+   * @returns {Promise<{success: boolean, mediaCount: number}>}
+   */
+  deleteBin: (binId, deleteContents = false) => ipcRenderer.invoke('bin:delete', binId, deleteContents),
+
+  /**
+   * Rename a bin
+   * @param {string} binId
+   * @param {string} newName
+   * @returns {Promise<{success: boolean}>}
+   */
+  renameBin: (binId, newName) => ipcRenderer.invoke('bin:rename', binId, newName),
+
+  // ==========================================================================
+  // UTILITY
+  // ==========================================================================
+
+  /**
+   * Get database path
+   * @returns {Promise<string>}
+   */
+  getDbPath: () => ipcRenderer.invoke('db:get-path'),
+
+  /**
+   * Get app version
+   * @returns {Promise<string>}
+   */
+  getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+
+  /**
+   * Convert local image path to data URL for display
+   * @param {string} imagePath - Absolute path to image
+   * @returns {Promise<string|null>} Base64 data URL
+   */
+  getImageDataUrl: (imagePath) => ipcRenderer.invoke('image:get-data-url', imagePath),
+
+  // ==========================================================================
+  // EVENT LISTENERS
+  // ==========================================================================
+
+  /**
+   * Listen for auto-synced transcript events
+   * Triggered when chokidar detects a new .srtx file
+   * @param {Function} callback
+   */
+  onTranscriptAutoSynced: (callback) => {
+    ipcRenderer.on('transcript:auto-synced', (event, data) => callback(data));
+  },
+
+  /**
+   * Remove transcript auto-sync listener
+   */
+  removeTranscriptAutoSyncedListener: () => {
+    ipcRenderer.removeAllListeners('transcript:auto-synced');
+  }
+});
+
+console.log('Story Graph Preload Bridge Initialized');
