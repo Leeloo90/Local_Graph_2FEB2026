@@ -419,6 +419,12 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
   const [showBinModal, setShowBinModal] = useState(false);
   const [currentBin, setCurrentBin] = useState(null);
   const [lastClickedAssetId, setLastClickedAssetId] = useState(null);
+  const [backgroundProcessing, setBackgroundProcessing] = useState({ processing: false, count: 0 });
+  const [videoPlayback, setVideoPlayback] = useState({ currentTime: 0, duration: 0 });
+  const videoRef = useRef(null);
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [searchResults, setSearchResults] = useState(null); // null = no search, [] = no matches, [...] = matching IDs
 
   useEffect(() => {
     if (project) {
@@ -426,6 +432,35 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
       loadBins();
     }
   }, [project]);
+
+  // Listen for background processing status updates
+  useEffect(() => {
+    window.api.onBackgroundStatus((status) => {
+      setBackgroundProcessing(status);
+    });
+
+    return () => {
+      window.api.removeBackgroundStatusListener();
+    };
+  }, []);
+
+  // Listen for individual media updates from background processing
+  useEffect(() => {
+    window.api.onMediaUpdated((updatedMedia) => {
+      setMediaAssets(prev => prev.map(asset =>
+        asset.id === updatedMedia.id ? updatedMedia : asset
+      ));
+
+      // Update selected asset if it was the one that got updated
+      setSelectedAsset(prev =>
+        prev?.id === updatedMedia.id ? updatedMedia : prev
+      );
+    });
+
+    return () => {
+      window.api.removeMediaUpdatedListener();
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedAsset) {
@@ -488,7 +523,8 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
 
   const handleImport = async () => {
     try {
-      const result = await window.api.importMedia(project.id);
+      // Pass current bin ID so files are imported into the current bin
+      const result = await window.api.importMedia(project.id, currentBin?.id || null);
       if (result.success) {
         loadMedia();
 
@@ -647,10 +683,23 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
     }
   };
 
+  const handleCreateGroup = async (groupName, colour = 'blue') => {
+    try {
+      const result = await window.api.createGroup(project.id, groupName, colour);
+      if (result.success) {
+        loadBins();
+        setShowGroupModal(false);
+      }
+    } catch (error) {
+      console.error('Error creating group:', error);
+      alert('Error creating group: ' + error.message);
+    }
+  };
+
   const handleDeleteBin = async (binId, mediaCount) => {
     if (mediaCount > 0) {
       const choice = confirm(
-        `This bin contains ${mediaCount} ${mediaCount === 1 ? 'asset' : 'assets'}.\n\nClick OK to move them to Root Bin.\nClick Cancel to delete them permanently.`
+        `This bin contains ${mediaCount} ${mediaCount === 1 ? 'asset' : 'assets'}.\n\nClick OK to move them to Master.\nClick Cancel to delete them permanently.`
       );
 
       try {
@@ -742,6 +791,171 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
     }
   };
 
+  const handleClassificationChange = async (mediaId, newClassification) => {
+    try {
+      const result = await window.api.updateClassification(mediaId, newClassification);
+      if (result.success) {
+        // Update local state
+        setMediaAssets(prev => prev.map(asset =>
+          asset.id === mediaId ? { ...asset, classification: newClassification } : asset
+        ));
+        // Update selected asset if it's the one being changed
+        setSelectedAsset(prev =>
+          prev?.id === mediaId ? { ...prev, classification: newClassification } : prev
+        );
+      }
+    } catch (error) {
+      console.error('Error updating classification:', error);
+    }
+  };
+
+  // Bulk classification change for multi-selection (by media type category)
+  const handleBulkClassificationChange = async (mediaType, newClassification) => {
+    try {
+      // Get all selected assets of this media type category
+      const selectedList = Array.from(selectedAssets);
+      const assetsToUpdate = mediaAssets.filter(asset => {
+        if (!selectedList.includes(asset.id)) return false;
+        // Determine category
+        if (mediaType === 'video') {
+          return asset.media_type !== 'Audio' && asset.media_type !== 'Image';
+        } else if (mediaType === 'audio') {
+          return asset.media_type === 'Audio';
+        } else if (mediaType === 'image') {
+          return asset.media_type === 'Image';
+        }
+        return false;
+      });
+
+      // Update all matching assets
+      for (const asset of assetsToUpdate) {
+        await window.api.updateClassification(asset.id, newClassification);
+      }
+
+      // Update local state for all affected assets
+      const updatedIds = assetsToUpdate.map(a => a.id);
+      setMediaAssets(prev => prev.map(asset =>
+        updatedIds.includes(asset.id) ? { ...asset, classification: newClassification } : asset
+      ));
+    } catch (error) {
+      console.error('Error updating bulk classification:', error);
+    }
+  };
+
+  // Shot type change handler (single asset)
+  const handleShotTypeChange = async (mediaId, newShotType) => {
+    try {
+      const result = await window.api.updateShotType(mediaId, newShotType || null);
+      if (result.success) {
+        setMediaAssets(prev => prev.map(asset =>
+          asset.id === mediaId ? { ...asset, asset_shot_type: newShotType || null } : asset
+        ));
+        setSelectedAsset(prev =>
+          prev?.id === mediaId ? { ...prev, asset_shot_type: newShotType || null } : prev
+        );
+      }
+    } catch (error) {
+      console.error('Error updating shot type:', error);
+    }
+  };
+
+  // Bulk shot type change for multi-selection (video files only)
+  const handleBulkShotTypeChange = async (newShotType) => {
+    try {
+      const selectedList = Array.from(selectedAssets);
+      const assetsToUpdate = mediaAssets.filter(asset => {
+        if (!selectedList.includes(asset.id)) return false;
+        // Only video files (not audio or image)
+        return asset.media_type !== 'Audio' && asset.media_type !== 'Image';
+      });
+
+      for (const asset of assetsToUpdate) {
+        await window.api.updateShotType(asset.id, newShotType || null);
+      }
+
+      const updatedIds = assetsToUpdate.map(a => a.id);
+      setMediaAssets(prev => prev.map(asset =>
+        updatedIds.includes(asset.id) ? { ...asset, asset_shot_type: newShotType || null } : asset
+      ));
+    } catch (error) {
+      console.error('Error updating bulk shot type:', error);
+    }
+  };
+
+  // Keywords change handler (single asset)
+  const handleKeywordsChange = async (mediaId, keywords) => {
+    try {
+      const result = await window.api.updateKeywords(mediaId, keywords);
+      if (result.success) {
+        setMediaAssets(prev => prev.map(asset =>
+          asset.id === mediaId ? { ...asset, asset_keywords: result.media.asset_keywords } : asset
+        ));
+        setSelectedAsset(prev =>
+          prev?.id === mediaId ? { ...prev, asset_keywords: result.media.asset_keywords } : prev
+        );
+      }
+    } catch (error) {
+      console.error('Error updating keywords:', error);
+    }
+  };
+
+  // Bulk keywords change - appends keywords to all selected assets
+  const handleBulkKeywordsChange = async (keywords) => {
+    try {
+      const selectedList = Array.from(selectedAssets);
+      const assetsToUpdate = mediaAssets.filter(asset => selectedList.includes(asset.id));
+
+      for (const asset of assetsToUpdate) {
+        // Merge existing keywords with new ones
+        const existingKeywords = asset.asset_keywords ? asset.asset_keywords.split(', ') : [];
+        const newKeywords = keywords.split(/[\s,]+/).map(k => k.trim()).filter(k => k.length > 0);
+        const mergedKeywords = [...new Set([...existingKeywords, ...newKeywords])].join(', ');
+        await window.api.updateKeywords(asset.id, mergedKeywords);
+      }
+
+      // Reload to get updated data
+      loadMedia();
+    } catch (error) {
+      console.error('Error updating bulk keywords:', error);
+    }
+  };
+
+  // Search handler with debounce
+  const searchTimeoutRef = useRef(null);
+  const handleSearch = async (term) => {
+    setSearchTerm(term);
+
+    // Clear previous timeout
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
+    }
+
+    // If empty search, clear results
+    if (!term.trim()) {
+      setSearchResults(null);
+      return;
+    }
+
+    // Debounce search by 300ms
+    searchTimeoutRef.current = setTimeout(async () => {
+      try {
+        const result = await window.api.searchMedia(project.id, term, currentBin?.id || null);
+        if (result.success) {
+          setSearchResults(result.matchingIds);
+        }
+      } catch (error) {
+        console.error('Search error:', error);
+        setSearchResults([]);
+      }
+    }, 300);
+  };
+
+  // Clear search when changing bins
+  useEffect(() => {
+    setSearchTerm('');
+    setSearchResults(null);
+  }, [currentBin]);
+
   const handleBinContextMenu = (e, bin) => {
     e.preventDefault();
     e.stopPropagation();
@@ -753,14 +967,25 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
     });
   };
 
-  // Filter media and bins based on current selection
-  const filteredMedia = currentBin
-    ? mediaAssets.filter(asset => asset.bin_id === currentBin.id)
-    : mediaAssets.filter(asset => !asset.bin_id);
+  // Filter media and bins based on current selection and search
+  let filteredMedia;
+  if (searchResults !== null) {
+    // When searching, show all matching media regardless of bin (search already respects bin context)
+    filteredMedia = mediaAssets.filter(asset => searchResults.includes(asset.id));
+  } else {
+    // Normal filtering by current bin
+    filteredMedia = currentBin
+      ? mediaAssets.filter(asset => asset.bin_id === currentBin.id)
+      : mediaAssets.filter(asset => !asset.bin_id);
+  }
 
-  const childBins = currentBin
-    ? bins.filter(bin => bin.parent_id === currentBin.id)
-    : bins.filter(bin => !bin.parent_id);
+  // Child bins for current view (includes both bins and groups)
+  // Hide bins when searching
+  const childBins = searchResults !== null
+    ? []
+    : currentBin
+      ? bins.filter(bin => bin.parent_id === currentBin.id)
+      : bins.filter(bin => !bin.parent_id);
 
   return (
     <>
@@ -778,6 +1003,13 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
         </div>
 
         <div className="flex items-center space-x-3">
+          {/* Background Processing Indicator */}
+          {backgroundProcessing.processing && (
+            <div className="flex items-center space-x-2 text-sm text-resolveTextDim">
+              <div className="w-4 h-4 border-2 border-resolveAccent border-t-transparent rounded-full animate-spin"></div>
+              <span>Processing {backgroundProcessing.count} {backgroundProcessing.count === 1 ? 'item' : 'items'}...</span>
+            </div>
+          )}
           {selectedAssets.size > 0 && (
             <span className="text-sm text-resolveTextDim">
               {selectedAssets.size} selected
@@ -797,6 +1029,9 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
           onRenameBin={handleRenameBin}
           onMoveToBin={handleMoveToBin}
           onCreateBin={() => setShowBinModal(true)}
+          searchTerm={searchTerm}
+          onSearch={handleSearch}
+          searchResultCount={searchResults !== null ? filteredMedia.length : null}
         />
 
         {/* Media Grid */}
@@ -808,7 +1043,7 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
                 onClick={() => setCurrentBin(null)}
                 className={`hover:text-resolveAccent transition-colors ${!currentBin ? 'text-resolveAccent font-semibold' : 'text-resolveTextDim'}`}
               >
-                Root
+                Master
               </button>
               {currentBin && (
                 <>
@@ -890,7 +1125,7 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
                 {
                   label: 'Move to Bin',
                   submenu: [
-                    { label: 'Root Bin', onClick: () => handleMoveToBin(contextMenu.data.id, null) },
+                    { label: 'Master', onClick: () => handleMoveToBin(contextMenu.data.id, null) },
                     ...bins.map(bin => ({
                       label: bin.name,
                       onClick: () => handleMoveToBin(contextMenu.data.id, bin.id)
@@ -928,6 +1163,7 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
               ]}
             />
           )}
+
         </div>
 
         {/* Inspector Panel */}
@@ -936,10 +1172,217 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
             <h3 className="text-sm font-semibold text-resolveTextDim uppercase">Inspector</h3>
           </div>
 
-          {selectedAsset ? (
+          {/* Multi-Selection View */}
+          {selectedAssets.size > 1 ? (
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {/* Video Preview */}
-              <VideoPlayer videoPath={selectedAsset.file_path} />
+              {(() => {
+                // Calculate selection stats
+                const selectedList = Array.from(selectedAssets);
+                const selectedMedia = mediaAssets.filter(a => selectedList.includes(a.id));
+                const totalSize = selectedMedia.reduce((sum, a) => sum + (a.file_size || 0), 0);
+                const videoCount = selectedMedia.filter(a => a.media_type !== 'Audio' && a.media_type !== 'Image').length;
+                const audioCount = selectedMedia.filter(a => a.media_type === 'Audio').length;
+                const imageCount = selectedMedia.filter(a => a.media_type === 'Image').length;
+
+                return (
+                  <>
+                    {/* Selection Summary */}
+                    <div>
+                      <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Selection Summary</h4>
+                      <div className="bg-resolveBg rounded p-3 space-y-2">
+                        <div className="flex justify-between text-sm">
+                          <span className="text-resolveTextDim">Selected Assets</span>
+                          <span className="text-resolveText font-semibold">{selectedAssets.size}</span>
+                        </div>
+                        <div className="flex justify-between text-sm">
+                          <span className="text-resolveTextDim">Total Size</span>
+                          <span className="text-resolveText">{formatFileSize(totalSize)}</span>
+                        </div>
+                        <div className="border-t border-resolveBorder my-2"></div>
+                        <div className="space-y-1 text-xs">
+                          {videoCount > 0 && (
+                            <div className="flex justify-between">
+                              <span className="text-resolveTextDim">Video Files</span>
+                              <span className="text-resolveText">{videoCount}</span>
+                            </div>
+                          )}
+                          {audioCount > 0 && (
+                            <div className="flex justify-between">
+                              <span className="text-resolveTextDim">Audio Files</span>
+                              <span className="text-resolveText">{audioCount}</span>
+                            </div>
+                          )}
+                          {imageCount > 0 && (
+                            <div className="flex justify-between">
+                              <span className="text-resolveTextDim">Image Files</span>
+                              <span className="text-resolveText">{imageCount}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Classification by Type */}
+                    <div>
+                      <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Classification</h4>
+                      <div className="space-y-3">
+                        {/* Video Classification */}
+                        {videoCount > 0 && (
+                          <div>
+                            <label className="text-xs text-resolveTextDim mb-1 block">Video ({videoCount})</label>
+                            <select
+                              onChange={(e) => handleBulkClassificationChange('video', e.target.value)}
+                              className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none"
+                              defaultValue=""
+                            >
+                              <option value="" disabled>Select classification...</option>
+                              <option value="Broll">Broll</option>
+                              <option value="Interview">Interview</option>
+                              <option value="Animation">Animation</option>
+                              <option value="Dialogue">Dialogue</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          </div>
+                        )}
+
+                        {/* Audio Classification */}
+                        {audioCount > 0 && (
+                          <div>
+                            <label className="text-xs text-resolveTextDim mb-1 block">Audio ({audioCount})</label>
+                            <select
+                              onChange={(e) => handleBulkClassificationChange('audio', e.target.value)}
+                              className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none"
+                              defaultValue=""
+                            >
+                              <option value="" disabled>Select classification...</option>
+                              <option value="Location Sound">Location Sound</option>
+                              <option value="Voice Over">Voice Over</option>
+                              <option value="Interview">Interview</option>
+                              <option value="Dialogue">Dialogue</option>
+                              <option value="Music">Music</option>
+                              <option value="SFX">SFX</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          </div>
+                        )}
+
+                        {/* Image Classification */}
+                        {imageCount > 0 && (
+                          <div>
+                            <label className="text-xs text-resolveTextDim mb-1 block">Image ({imageCount})</label>
+                            <select
+                              onChange={(e) => handleBulkClassificationChange('image', e.target.value)}
+                              className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none"
+                              defaultValue=""
+                            >
+                              <option value="" disabled>Select classification...</option>
+                              <option value="Image">Image</option>
+                              <option value="Photo">Photo</option>
+                              <option value="Title">Title</option>
+                              <option value="Graphic">Graphic</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Shot Type - Only show if videos are selected */}
+                    {videoCount > 0 && (
+                      <div>
+                        <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Shot Type</h4>
+                        <div>
+                          <label className="text-xs text-resolveTextDim mb-1 block">Video ({videoCount})</label>
+                          <select
+                            onChange={(e) => handleBulkShotTypeChange(e.target.value)}
+                            className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none"
+                            defaultValue=""
+                          >
+                            <option value="" disabled>Select shot type...</option>
+                            <option value="Wide">Wide</option>
+                            <option value="Medium">Medium</option>
+                            <option value="Close Up">Close Up</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Keywords - For all selected assets */}
+                    <div>
+                      <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Add Keywords</h4>
+                      <div className="flex space-x-2">
+                        <input
+                          type="text"
+                          id="bulk-keywords-input"
+                          placeholder="Enter keywords to add..."
+                          className="flex-1 bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none placeholder-resolveTextMuted"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && e.target.value.trim()) {
+                              handleBulkKeywordsChange(e.target.value);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                        <button
+                          onClick={() => {
+                            const input = document.getElementById('bulk-keywords-input');
+                            if (input && input.value.trim()) {
+                              handleBulkKeywordsChange(input.value);
+                              input.value = '';
+                            }
+                          }}
+                          className="px-3 py-2 bg-resolveAccent text-resolveBg rounded text-sm font-medium hover:bg-opacity-80 transition-colors"
+                        >
+                          Add
+                        </button>
+                      </div>
+                      <p className="text-xxs text-resolveTextMuted mt-1">Keywords will be added to all {selectedAssets.size} selected assets</p>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          ) : selectedAsset ? (
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Media Preview - Different display based on type */}
+              {selectedAsset.media_type === 'Image' ? (
+                /* Image Preview */
+                <ImagePreview imagePath={selectedAsset.file_path} thumbnailPath={selectedAsset.thumbnail_path} />
+              ) : selectedAsset.media_type === 'Audio' ? (
+                /* Audio Preview */
+                <AudioPreview
+                  audioPath={selectedAsset.file_path}
+                  waveformData={selectedAsset.waveform_data ? JSON.parse(selectedAsset.waveform_data) : null}
+                />
+              ) : (
+                /* Video Preview */
+                <VideoPlayer
+                  videoPath={selectedAsset.file_path}
+                  videoRef={videoRef}
+                  onTimeUpdate={(time, dur) => setVideoPlayback({ currentTime: time, duration: dur })}
+                />
+              )}
+
+              {/* Audio Waveform (for video files with audio) */}
+              {selectedAsset.media_type !== 'Audio' && selectedAsset.media_type !== 'Image' && selectedAsset.audio_channels > 0 && (
+                <div>
+                  <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Audio Waveform</h4>
+                  <WaveformCanvas
+                    data={selectedAsset.waveform_data ? JSON.parse(selectedAsset.waveform_data) : null}
+                    color="#06b6d4"
+                    height={60}
+                    playheadPosition={videoPlayback.duration > 0 ? videoPlayback.currentTime / videoPlayback.duration : 0}
+                    onSeek={(pos) => {
+                      if (videoRef.current && videoPlayback.duration > 0) {
+                        const newTime = pos * videoPlayback.duration;
+                        videoRef.current.currentTime = newTime;
+                        setVideoPlayback(prev => ({ ...prev, currentTime: newTime }));
+                      }
+                    }}
+                    interactive={true}
+                  />
+                </div>
+              )}
 
               {/* File Info */}
               <div>
@@ -953,16 +1396,110 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
                 </div>
               </div>
 
-              {/* Technical Metadata */}
+              {/* Classification */}
+              <div>
+                <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Classification</h4>
+                <select
+                  value={selectedAsset.classification || ''}
+                  onChange={(e) => handleClassificationChange(selectedAsset.id, e.target.value)}
+                  className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none"
+                >
+                  {selectedAsset.media_type === 'Audio' ? (
+                    <>
+                      <option value="Location Sound">Location Sound</option>
+                      <option value="Voice Over">Voice Over</option>
+                      <option value="Interview">Interview</option>
+                      <option value="Dialogue">Dialogue</option>
+                      <option value="Music">Music</option>
+                      <option value="SFX">SFX</option>
+                      <option value="Other">Other</option>
+                    </>
+                  ) : selectedAsset.media_type === 'Image' ? (
+                    <>
+                      <option value="Image">Image</option>
+                      <option value="Photo">Photo</option>
+                      <option value="Title">Title</option>
+                      <option value="Graphic">Graphic</option>
+                      <option value="Other">Other</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Broll">Broll</option>
+                      <option value="Interview">Interview</option>
+                      <option value="Animation">Animation</option>
+                      <option value="Dialogue">Dialogue</option>
+                      <option value="Other">Other</option>
+                    </>
+                  )}
+                </select>
+              </div>
+
+              {/* Shot Type - Video files only */}
+              {selectedAsset.media_type !== 'Audio' && selectedAsset.media_type !== 'Image' && (
+                <div>
+                  <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Shot Type</h4>
+                  <select
+                    value={selectedAsset.asset_shot_type || ''}
+                    onChange={(e) => handleShotTypeChange(selectedAsset.id, e.target.value)}
+                    className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none"
+                  >
+                    <option value="">Not set</option>
+                    <option value="Wide">Wide</option>
+                    <option value="Medium">Medium</option>
+                    <option value="Close Up">Close Up</option>
+                  </select>
+                </div>
+              )}
+
+              {/* Keywords */}
+              <div>
+                <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Keywords</h4>
+                <input
+                  type="text"
+                  value={selectedAsset.asset_keywords || ''}
+                  onChange={(e) => {
+                    // Update local state immediately for responsive UI
+                    setSelectedAsset(prev => ({ ...prev, asset_keywords: e.target.value }));
+                  }}
+                  onBlur={(e) => {
+                    // Save on blur
+                    handleKeywordsChange(selectedAsset.id, e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.target.blur();
+                    }
+                  }}
+                  placeholder="Enter keywords separated by spaces or commas"
+                  className="w-full bg-resolveBg border border-resolveBorder rounded px-3 py-2 text-sm text-resolveText focus:border-resolveAccent focus:outline-none placeholder-resolveTextMuted"
+                />
+                <p className="text-xxs text-resolveTextMuted mt-1">Separate keywords with spaces or commas</p>
+              </div>
+
+              {/* Technical Metadata - Conditional based on media type */}
               <div>
                 <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Technical Metadata</h4>
                 <div className="space-y-1.5 text-xs">
-                  <InfoRow label="Resolution" value={`${selectedAsset.width} × ${selectedAsset.height}`} />
-                  <InfoRow label="Frame Rate" value={`${selectedAsset.fps?.toFixed(3)} fps`} />
-                  <InfoRow label="Duration" value={formatDuration(selectedAsset.duration)} />
-                  <InfoRow label="Start TC" value={selectedAsset.file_start_tc} />
-                  <InfoRow label="Total Frames" value={Math.floor(selectedAsset.total_frames)} />
-                  <InfoRow label="Audio Channels" value={selectedAsset.audio_channels || 0} />
+                  {/* Show resolution for video and images */}
+                  {(selectedAsset.width > 0 || selectedAsset.height > 0) && (
+                    <InfoRow label="Resolution" value={`${selectedAsset.width} × ${selectedAsset.height}`} />
+                  )}
+                  {/* Show video-specific metadata */}
+                  {selectedAsset.media_type !== 'Audio' && selectedAsset.media_type !== 'Image' && (
+                    <>
+                      <InfoRow label="Frame Rate" value={`${selectedAsset.fps?.toFixed(3)} fps`} />
+                      <InfoRow label="Start TC" value={selectedAsset.file_start_tc} />
+                      <InfoRow label="Total Frames" value={Math.floor(selectedAsset.total_frames)} />
+                    </>
+                  )}
+                  {/* Show duration for video and audio */}
+                  {selectedAsset.media_type !== 'Image' && (
+                    <InfoRow label="Duration" value={formatDuration(selectedAsset.duration)} />
+                  )}
+                  {/* Show audio channels for video and audio */}
+                  {selectedAsset.media_type !== 'Image' && (
+                    <InfoRow label="Audio Channels" value={selectedAsset.audio_channels || 0} />
+                  )}
                 </div>
               </div>
 
@@ -1020,7 +1557,15 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
         <BinModal
           onClose={() => setShowBinModal(false)}
           onCreate={handleCreateBin}
-          bins={bins}
+          bins={regularBins}
+        />
+      )}
+
+      {/* Group Creation Modal */}
+      {showGroupModal && (
+        <GroupModal
+          onClose={() => setShowGroupModal(false)}
+          onCreate={handleCreateGroup}
         />
       )}
     </>
@@ -1068,8 +1613,8 @@ function BinItem({ bin, onNavigate, onContextMenu, onDrop }) {
         className="aspect-video bg-resolvePanel flex flex-col items-center justify-center relative"
         onClick={onNavigate}
       >
-        <span className="text-5xl mb-2">📁</span>
-        <span className="text-xs text-resolveTextDim">Bin</span>
+        <span className="text-5xl mb-2">{bin.bin_type === 'group' ? '📦' : '📁'}</span>
+        <span className="text-xs text-resolveTextDim">{bin.bin_type === 'group' ? 'Group' : 'Bin'}</span>
         {isDragOver && (
           <div className="absolute inset-0 bg-resolveAccent bg-opacity-20 flex items-center justify-center">
             <span className="text-xs text-resolveAccent font-semibold">Drop here</span>
@@ -1098,9 +1643,14 @@ function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onC
   const [thumbnailLoading, setThumbnailLoading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
+  const isPending = asset.processing_status === 'pending';
+  const hasError = asset.processing_status === 'error';
+
   useEffect(() => {
     if (asset.thumbnail_path) {
       loadThumbnail();
+    } else {
+      setThumbnailUrl(null);
     }
   }, [asset.thumbnail_path]);
 
@@ -1136,7 +1686,7 @@ function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onC
         isSelected ? 'border-resolveAccent shadow-lg' : ''
       } ${isChecked ? 'ring-2 ring-resolveAccent' : ''} ${
         isDragging ? 'opacity-50' : ''
-      }`}
+      } ${isPending ? 'opacity-60' : ''} ${hasError ? 'border-red-500' : ''}`}
     >
       {/* Selection Checkbox */}
       <div
@@ -1167,10 +1717,25 @@ function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onC
           <img
             src={thumbnailUrl}
             alt={asset.clean_name}
-            className="w-full h-full object-cover"
+            className={`w-full h-full ${asset.media_type === 'Image' ? 'object-contain' : 'object-cover'}`}
           />
+        ) : isPending ? (
+          /* Show loading spinner while processing */
+          <div className="flex flex-col items-center justify-center space-y-2">
+            <div className="w-8 h-8 border-2 border-resolveAccent border-t-transparent rounded-full animate-spin"></div>
+            <span className="text-resolveTextMuted text-xxs">Processing...</span>
+          </div>
+        ) : hasError ? (
+          /* Show error indicator */
+          <div className="flex flex-col items-center justify-center space-y-1">
+            <span className="text-red-500 text-2xl">⚠️</span>
+            <span className="text-red-400 text-xxs">Error</span>
+          </div>
         ) : (
-          <span className="text-resolveTextMuted text-xs">🎬</span>
+          /* Show different icons based on media type */
+          <span className="text-resolveTextMuted text-3xl">
+            {asset.media_type === 'Audio' ? '🎵' : asset.media_type === 'Image' ? '🖼️' : '🎬'}
+          </span>
         )}
 
         {/* Transcript Indicator */}
@@ -1180,9 +1745,16 @@ function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onC
           </div>
         )}
 
-        {/* Duration Badge */}
-        <div className="absolute bottom-1 right-1 bg-black bg-opacity-80 px-1.5 py-0.5 text-xxs">
-          {formatDuration(asset.duration)}
+        {/* Duration Badge (only for video/audio) */}
+        {asset.media_type !== 'Image' && (
+          <div className="absolute bottom-1 right-1 bg-black bg-opacity-80 px-1.5 py-0.5 text-xxs">
+            {formatDuration(asset.duration)}
+          </div>
+        )}
+
+        {/* Media Type Badge */}
+        <div className="absolute top-2 right-2 bg-black bg-opacity-70 px-1.5 py-0.5 text-xxs rounded">
+          {asset.media_type === 'Audio' ? 'AUDIO' : asset.media_type === 'Image' ? 'IMG' : ''}
         </div>
       </div>
 
@@ -1192,8 +1764,22 @@ function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onC
           {asset.clean_name}
         </div>
         <div className="flex items-center justify-between text-xxs text-resolveTextMuted">
-          <span>{asset.fps?.toFixed(2)} fps</span>
-          <span>{asset.width}x{asset.height}</span>
+          {asset.media_type === 'Audio' ? (
+            <>
+              <span>{asset.audio_channels || 0} ch</span>
+              <span>{formatDuration(asset.duration)}</span>
+            </>
+          ) : asset.media_type === 'Image' ? (
+            <>
+              <span>{asset.width}x{asset.height}</span>
+              <span></span>
+            </>
+          ) : (
+            <>
+              <span>{asset.fps?.toFixed(2)} fps</span>
+              <span>{asset.width}x{asset.height}</span>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -1204,8 +1790,9 @@ function MediaItem({ asset, isSelected, isChecked, onSelect, onToggleSelect, onC
 // VIDEO PLAYER COMPONENT
 // =============================================================================
 
-function VideoPlayer({ videoPath }) {
-  const videoRef = useRef(null);
+function VideoPlayer({ videoPath, onTimeUpdate, videoRef: externalVideoRef }) {
+  const internalVideoRef = useRef(null);
+  const videoRef = externalVideoRef || internalVideoRef;
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -1217,11 +1804,17 @@ function VideoPlayer({ videoPath }) {
 
     const handleLoadedMetadata = () => {
       setDuration(video.duration);
+      if (onTimeUpdate) {
+        onTimeUpdate(0, video.duration);
+      }
     };
 
     const handleTimeUpdate = () => {
       if (!seeking) {
         setCurrentTime(video.currentTime);
+        if (onTimeUpdate) {
+          onTimeUpdate(video.currentTime, video.duration);
+        }
       }
     };
 
@@ -1238,7 +1831,7 @@ function VideoPlayer({ videoPath }) {
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('ended', handleEnded);
     };
-  }, [seeking]);
+  }, [seeking, onTimeUpdate]);
 
   const togglePlayPause = () => {
     const video = videoRef.current;
@@ -1348,7 +1941,7 @@ function VideoPlayer({ videoPath }) {
 // BINS PANEL
 // =============================================================================
 
-function BinsPanel({ bins, currentBin, onSelectBin, onDeleteBin, onRenameBin, onMoveToBin, onCreateBin }) {
+function BinsPanel({ bins, currentBin, onSelectBin, onDeleteBin, onRenameBin, onMoveToBin, onCreateBin, searchTerm, onSearch, searchResultCount }) {
   const [contextMenu, setContextMenu] = useState(null);
   const [dragOverBin, setDragOverBin] = useState(null);
 
@@ -1402,9 +1995,9 @@ function BinsPanel({ bins, currentBin, onSelectBin, onDeleteBin, onRenameBin, on
           className={`flex items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-resolvePanelLight ${
             isSelected ? 'bg-resolvePanelLight border-l-2 border-resolveAccent' : ''
           } ${isDragOver ? 'bg-resolveAccent bg-opacity-20' : ''}`}
-          style={{ paddingLeft: `${12 + level * 16}px` }}
+          style={{ paddingLeft: `${28 + level * 16}px` }}
         >
-          <span className="mr-2">📁</span>
+          <span className="mr-2">{bin.bin_type === 'group' ? '📦' : '📁'}</span>
           <span className="flex-1 truncate">{bin.name}</span>
         </div>
         {childBins.map(child => renderBin(child, level + 1))}
@@ -1430,8 +2023,44 @@ function BinsPanel({ bins, currentBin, onSelectBin, onDeleteBin, onRenameBin, on
         </button>
       </div>
 
+      {/* Search Input */}
+      <div className="px-3 py-2 border-b border-resolveBorder">
+        <div className="relative">
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => onSearch(e.target.value)}
+            placeholder="Search files, keywords, transcripts..."
+            className="w-full bg-resolveBg border border-resolveBorder rounded pl-8 pr-8 py-1.5 text-sm text-resolveText focus:border-resolveAccent focus:outline-none placeholder-resolveTextMuted"
+          />
+          <svg
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-resolveTextMuted"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+          </svg>
+          {searchTerm && (
+            <button
+              onClick={() => onSearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-resolveTextMuted hover:text-resolveText"
+            >
+              <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          )}
+        </div>
+        {searchResultCount !== null && (
+          <div className="mt-1 text-xs text-resolveTextMuted">
+            {searchResultCount === 0 ? 'No results found' : `${searchResultCount} result${searchResultCount === 1 ? '' : 's'} found`}
+          </div>
+        )}
+      </div>
+
       <div className="flex-1 overflow-y-auto">
-        {/* Root Bin */}
+        {/* Master */}
         <div
           onClick={() => onSelectBin(null)}
           onDragOver={(e) => handleDragOver(e, null)}
@@ -1442,7 +2071,7 @@ function BinsPanel({ bins, currentBin, onSelectBin, onDeleteBin, onRenameBin, on
           } ${dragOverBin === null ? 'bg-resolveAccent bg-opacity-20' : ''}`}
         >
           <span className="mr-2">📂</span>
-          <span className="flex-1">Root Bin</span>
+          <span className="flex-1">Master</span>
         </div>
 
         {/* User Bins */}
@@ -1526,7 +2155,7 @@ function BinModal({ onClose, onCreate, bins }) {
               onChange={(e) => setParentId(e.target.value || null)}
               className="w-full"
             >
-              <option value="">Root Bin</option>
+              <option value="">Master</option>
               {bins.map(bin => (
                 <option key={bin.id} value={bin.id}>{bin.name}</option>
               ))}
@@ -1564,6 +2193,94 @@ function BinModal({ onClose, onCreate, bins }) {
               className="px-4 py-2 bg-resolveAccent hover:bg-resolveAccentHover text-black font-semibold text-sm rounded"
             >
               Create Bin
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// GROUP CREATION MODAL
+// =============================================================================
+
+function GroupModal({ onClose, onCreate }) {
+  const [groupName, setGroupName] = useState('');
+  const [colour, setColour] = useState('blue');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!groupName.trim()) {
+      alert('Group name is required');
+      return;
+    }
+    onCreate(groupName, colour);
+  };
+
+  return (
+    <div className="modal-overlay flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-resolvePanel border border-resolveBorder rounded-lg shadow-2xl w-full max-w-md slide-up" onClick={(e) => e.stopPropagation()}>
+        <div className="bg-resolvePanelLight border-b border-resolveBorder px-6 py-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-resolveAccent">Create New Group</h2>
+          <button
+            onClick={onClose}
+            className="text-resolveTextMuted hover:text-resolveText text-xl leading-none"
+          >
+            ×
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Group Name *
+            </label>
+            <input
+              type="text"
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              className="w-full"
+              placeholder="Enter group name"
+              autoFocus
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-resolveTextDim mb-1">
+              Colour
+            </label>
+            <select
+              value={colour}
+              onChange={(e) => setColour(e.target.value)}
+              className="w-full"
+            >
+              <option value="blue">Blue</option>
+              <option value="green">Green</option>
+              <option value="red">Red</option>
+              <option value="yellow">Yellow</option>
+              <option value="purple">Purple</option>
+              <option value="grey">Grey</option>
+            </select>
+          </div>
+
+          <p className="text-xs text-resolveTextMuted">
+            Groups are used to collect clips that will be synced together based on their audio waveforms.
+          </p>
+
+          <div className="flex justify-end space-x-3 pt-4 border-t border-resolveBorder">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-resolvePanel border border-resolveBorder hover:border-resolveTextDim text-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 bg-resolveAccent hover:bg-resolveAccentHover text-black font-semibold text-sm rounded"
+            >
+              Create Group
             </button>
           </div>
         </form>
@@ -2137,6 +2854,426 @@ function ProjectModal({ onClose, onCreated }) {
           </div>
         </form>
       </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// IMAGE PREVIEW COMPONENT
+// =============================================================================
+
+/**
+ * ImagePreview - Displays image files in the Inspector
+ * @param {Object} props
+ * @param {string} props.imagePath - Path to the original image
+ * @param {string} props.thumbnailPath - Path to the cached thumbnail
+ */
+function ImagePreview({ imagePath, thumbnailPath }) {
+  const [imageUrl, setImageUrl] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    loadImage();
+  }, [imagePath, thumbnailPath]);
+
+  const loadImage = async () => {
+    setLoading(true);
+    try {
+      // Try to load the thumbnail first, then fall back to original
+      const pathToLoad = thumbnailPath || imagePath;
+      if (pathToLoad) {
+        const dataUrl = await window.api.getImageDataUrl(pathToLoad);
+        setImageUrl(dataUrl);
+      }
+    } catch (error) {
+      console.error('Error loading image:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="bg-black rounded overflow-hidden">
+      <div className="aspect-video bg-black flex items-center justify-center">
+        {loading ? (
+          <span className="text-resolveTextMuted text-xs">Loading...</span>
+        ) : imageUrl ? (
+          <img
+            src={imageUrl}
+            alt="Preview"
+            className="max-w-full max-h-full object-contain"
+          />
+        ) : (
+          <div className="text-resolveTextMuted text-4xl">🖼️</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// AUDIO PREVIEW COMPONENT
+// =============================================================================
+
+/**
+ * AudioPreview - Audio player with waveform visualization
+ * @param {Object} props
+ * @param {string} props.audioPath - Path to the audio file
+ * @param {number[]} props.waveformData - Array of normalized amplitude values
+ */
+function AudioPreview({ audioPath, waveformData }) {
+  const audioRef = useRef(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const handleLoadedMetadata = () => {
+      setDuration(audio.duration);
+    };
+
+    const handleTimeUpdate = () => {
+      setCurrentTime(audio.currentTime);
+    };
+
+    const handleEnded = () => {
+      setIsPlaying(false);
+    };
+
+    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('ended', handleEnded);
+
+    return () => {
+      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('ended', handleEnded);
+    };
+  }, []);
+
+  const togglePlayPause = () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    if (isPlaying) {
+      audio.pause();
+    } else {
+      audio.play();
+    }
+    setIsPlaying(!isPlaying);
+  };
+
+  const formatTime = (seconds) => {
+    if (isNaN(seconds)) return '0:00';
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  return (
+    <div className="bg-black rounded overflow-hidden">
+      {/* Audio element (hidden) */}
+      <audio ref={audioRef} src={`file://${audioPath}`} preload="metadata" />
+
+      {/* Visual representation with interactive waveform */}
+      <div className="aspect-video bg-resolveBg flex flex-col items-center justify-center p-4">
+        <div className="text-5xl mb-4">🎵</div>
+        <div className="w-full">
+          <WaveformCanvas
+            data={waveformData}
+            color="#06b6d4"
+            height={80}
+            playheadPosition={duration > 0 ? currentTime / duration : 0}
+            onSeek={(pos) => {
+              const audio = audioRef.current;
+              if (audio && duration > 0) {
+                const newTime = pos * duration;
+                audio.currentTime = newTime;
+                setCurrentTime(newTime);
+              }
+            }}
+            interactive={true}
+          />
+        </div>
+      </div>
+
+      {/* Controls */}
+      <div className="bg-resolvePanel p-3 space-y-2">
+        {/* Play button and time */}
+        <div className="flex items-center justify-between">
+          <button
+            onClick={togglePlayPause}
+            className="w-8 h-8 flex items-center justify-center bg-resolveBg hover:bg-resolveAccent hover:text-black rounded transition-colors"
+          >
+            {isPlaying ? (
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z"/>
+              </svg>
+            ) : (
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z"/>
+              </svg>
+            )}
+          </button>
+
+          <div className="text-xs text-resolveTextDim">
+            <span className="text-resolveAccent">{formatTime(currentTime)}</span>
+            <span className="text-resolveTextMuted"> / </span>
+            <span>{formatTime(duration)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// =============================================================================
+// WAVEFORM CANVAS COMPONENT
+// =============================================================================
+
+/**
+ * WaveformCanvas - Renders audio waveform visualization with optional playhead
+ * @param {Object} props
+ * @param {number[]|Object} props.data - Array of normalized amplitude values (0.0 to 1.0) or multichannel object
+ * @param {string} props.color - Color for waveform bars (default: cyan accent)
+ * @param {number} props.height - Canvas height in pixels (default: 60)
+ * @param {number} props.playheadPosition - Current playback position (0.0 to 1.0)
+ * @param {Function} props.onSeek - Callback when user clicks to seek (receives 0.0 to 1.0)
+ * @param {boolean} props.interactive - Whether the waveform is clickable for seeking
+ */
+function WaveformCanvas({ data, color = '#06b6d4', height = 60, playheadPosition = null, onSeek = null, interactive = false }) {
+  const canvasRef = useRef(null);
+  const containerRef = useRef(null);
+
+  // Normalize data - handle both array and multichannel object formats
+  const normalizedData = React.useMemo(() => {
+    if (!data) return null;
+
+    // If it's already an array, use it directly
+    if (Array.isArray(data)) return data;
+
+    // If it's a multichannel object, merge channels by taking max amplitude at each point
+    if (typeof data === 'object') {
+      const channels = Object.values(data);
+      if (channels.length === 0) return null;
+
+      const firstChannel = channels[0];
+      if (!Array.isArray(firstChannel)) return null;
+
+      // Merge all channels by taking the max at each point
+      return firstChannel.map((_, idx) =>
+        Math.max(...channels.map(ch => ch[idx] || 0))
+      );
+    }
+
+    return null;
+  }, [data]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+
+    if (!canvas || !container) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Handle responsive width
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width = entry.contentRect.width;
+        if (width > 0) {
+          drawWaveform(ctx, canvas, normalizedData, color, width, height, playheadPosition);
+        }
+      }
+    });
+
+    resizeObserver.observe(container);
+
+    // Initial draw
+    const initialWidth = container.clientWidth;
+    if (initialWidth > 0) {
+      drawWaveform(ctx, canvas, normalizedData, color, initialWidth, height, playheadPosition);
+    }
+
+    return () => {
+      resizeObserver.disconnect();
+    };
+  }, [normalizedData, color, height]);
+
+  // Redraw when playhead position changes
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+
+    if (!canvas || !container) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const width = container.clientWidth;
+    if (width > 0) {
+      drawWaveform(ctx, canvas, normalizedData, color, width, height, playheadPosition);
+    }
+  }, [playheadPosition, normalizedData, color, height]);
+
+  // Draw waveform function
+  const drawWaveform = (ctx, canvas, waveformData, waveformColor, width, canvasHeight, playhead) => {
+    // Set canvas dimensions (account for device pixel ratio for crisp rendering)
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = width * dpr;
+    canvas.height = canvasHeight * dpr;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${canvasHeight}px`;
+    ctx.scale(dpr, dpr);
+
+    // Clear canvas
+    ctx.clearRect(0, 0, width, canvasHeight);
+
+    // Draw background
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fillRect(0, 0, width, canvasHeight);
+
+    if (!waveformData || waveformData.length === 0) {
+      return;
+    }
+
+    // Calculate bar width and spacing
+    const barCount = waveformData.length;
+    const barWidth = Math.max(1, (width / barCount) - 1);
+    const barSpacing = width / barCount;
+    const centerY = canvasHeight / 2;
+
+    // Draw waveform bars (mirrored around center)
+    ctx.fillStyle = waveformColor;
+
+    for (let i = 0; i < barCount; i++) {
+      const amplitude = waveformData[i] || 0;
+      const barHeight = Math.max(1, amplitude * (canvasHeight - 4)); // Leave 2px padding top/bottom
+      const x = i * barSpacing;
+      const y = centerY - barHeight / 2;
+
+      // Draw bar with slight rounded corners for polish
+      ctx.beginPath();
+      ctx.roundRect(x, y, barWidth, barHeight, 1);
+      ctx.fill();
+    }
+
+    // Draw center line (subtle)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, centerY);
+    ctx.lineTo(width, centerY);
+    ctx.stroke();
+
+    // Draw playhead if position is provided
+    if (playhead !== null && playhead >= 0 && playhead <= 1) {
+      const playheadX = playhead * width;
+
+      // Draw playhead line
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(playheadX, 0);
+      ctx.lineTo(playheadX, canvasHeight);
+      ctx.stroke();
+
+      // Draw small triangle at top
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(playheadX - 4, 0);
+      ctx.lineTo(playheadX + 4, 0);
+      ctx.lineTo(playheadX, 6);
+      ctx.closePath();
+      ctx.fill();
+    }
+  };
+
+  // Dragging state
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Calculate position from mouse event
+  const getPositionFromEvent = (e, element) => {
+    const rect = element.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    return Math.max(0, Math.min(1, x / rect.width));
+  };
+
+  // Handle mouse down - start dragging
+  const handleMouseDown = (e) => {
+    if (!interactive || !onSeek) return;
+    e.preventDefault();
+    setIsDragging(true);
+
+    const position = getPositionFromEvent(e, e.currentTarget);
+    onSeek(position);
+  };
+
+  // Handle mouse move - update position while dragging
+  const handleMouseMove = (e) => {
+    if (!isDragging || !interactive || !onSeek || !containerRef.current) return;
+
+    const position = getPositionFromEvent(e, containerRef.current);
+    onSeek(position);
+  };
+
+  // Handle mouse up - stop dragging
+  const handleMouseUp = () => {
+    setIsDragging(false);
+  };
+
+  // Add global mouse event listeners for dragging outside the element
+  useEffect(() => {
+    if (isDragging) {
+      const handleGlobalMouseMove = (e) => {
+        if (!containerRef.current || !onSeek) return;
+        const position = getPositionFromEvent(e, containerRef.current);
+        onSeek(position);
+      };
+
+      const handleGlobalMouseUp = () => {
+        setIsDragging(false);
+      };
+
+      window.addEventListener('mousemove', handleGlobalMouseMove);
+      window.addEventListener('mouseup', handleGlobalMouseUp);
+
+      return () => {
+        window.removeEventListener('mousemove', handleGlobalMouseMove);
+        window.removeEventListener('mouseup', handleGlobalMouseUp);
+      };
+    }
+  }, [isDragging, onSeek]);
+
+  // Handle no data case
+  if (!normalizedData || normalizedData.length === 0) {
+    return (
+      <div
+        className="w-full bg-resolveBg rounded flex items-center justify-center text-xs text-resolveTextMuted"
+        style={{ height: `${height}px` }}
+      >
+        No audio waveform
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={`w-full ${interactive ? 'cursor-pointer select-none' : ''}`}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+    >
+      <canvas
+        ref={canvasRef}
+        className="w-full rounded"
+        style={{ height: `${height}px` }}
+      />
     </div>
   );
 }

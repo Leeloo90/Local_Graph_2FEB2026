@@ -66,9 +66,10 @@ contextBridge.exposeInMainWorld('api', {
    * Import media files with ffprobe analysis
    * Opens system file picker and runs forensic scan
    * @param {string} projectId
+   * @param {string|null} binId - Optional bin ID to import files into
    * @returns {Promise<{success: boolean, count: number, results: Array}>}
    */
-  importMedia: (projectId) => ipcRenderer.invoke('media:import', projectId),
+  importMedia: (projectId, binId = null) => ipcRenderer.invoke('media:import', projectId, binId),
 
   /**
    * Get all media for a project
@@ -105,6 +106,53 @@ contextBridge.exposeInMainWorld('api', {
    * @returns {Promise<{success: boolean}>}
    */
   moveMediaToBin: (mediaId, binId) => ipcRenderer.invoke('media:move-to-bin', mediaId, binId),
+
+  /**
+   * Update media classification
+   * @param {string} mediaId
+   * @param {string} classification - New classification value
+   * @returns {Promise<{success: boolean, media: Object}>}
+   */
+  updateClassification: (mediaId, classification) => ipcRenderer.invoke('media:update-classification', mediaId, classification),
+
+  /**
+   * Update media shot type (for video files only)
+   * @param {string} mediaId
+   * @param {string} shotType - Shot type value (Medium, Close Up, Wide, or null)
+   * @returns {Promise<{success: boolean, media: Object}>}
+   */
+  updateShotType: (mediaId, shotType) => ipcRenderer.invoke('media:update-shot-type', mediaId, shotType),
+
+  /**
+   * Update media keywords
+   * @param {string} mediaId
+   * @param {string} keywords - Keywords string (will be normalized to ", " separator)
+   * @returns {Promise<{success: boolean, media: Object}>}
+   */
+  updateKeywords: (mediaId, keywords) => ipcRenderer.invoke('media:update-keywords', mediaId, keywords),
+
+  /**
+   * Search media by file name, keywords, transcript content, and speaker labels
+   * @param {string} projectId - Project to search in
+   * @param {string} searchTerm - Search term
+   * @param {string|null} binId - Optional bin ID to limit search scope (includes child bins)
+   * @returns {Promise<{success: boolean, matchingIds: string[]}>}
+   */
+  searchMedia: (projectId, searchTerm, binId = null) => ipcRenderer.invoke('media:search', projectId, searchTerm, binId),
+
+  /**
+   * Get waveform data for a media asset
+   * @param {string} mediaId
+   * @returns {Promise<number[]|null>} Array of normalized amplitude values (0.0-1.0) or null
+   */
+  getWaveformData: (mediaId) => ipcRenderer.invoke('media:get-waveform', mediaId),
+
+  /**
+   * Regenerate waveform data for an existing media asset
+   * @param {string} mediaId
+   * @returns {Promise<{success: boolean, waveformData?: number[], error?: string}>}
+   */
+  regenerateWaveform: (mediaId) => ipcRenderer.invoke('media:regenerate-waveform', mediaId),
 
   // ==========================================================================
   // TRANSCRIPT MANAGEMENT (Script 04)
@@ -150,10 +198,21 @@ contextBridge.exposeInMainWorld('api', {
    * @param {string} name
    * @param {string|null} parentId
    * @param {string} colour
+   * @param {string} binType - 'bin' or 'group'
    * @returns {Promise<{success: boolean, binId: string}>}
    */
-  createBin: (projectId, name, parentId = null, colour = 'grey') =>
-    ipcRenderer.invoke('bin:create', projectId, name, parentId, colour),
+  createBin: (projectId, name, parentId = null, colour = 'grey', binType = 'bin') =>
+    ipcRenderer.invoke('bin:create', projectId, name, parentId, colour, binType),
+
+  /**
+   * Create a new group (convenience method)
+   * @param {string} projectId
+   * @param {string} name
+   * @param {string} colour
+   * @returns {Promise<{success: boolean, binId: string}>}
+   */
+  createGroup: (projectId, name, colour = 'blue') =>
+    ipcRenderer.invoke('bin:create', projectId, name, null, colour, 'group'),
 
   /**
    * Get all bins for a project
@@ -219,6 +278,37 @@ contextBridge.exposeInMainWorld('api', {
    */
   removeTranscriptAutoSyncedListener: () => {
     ipcRenderer.removeAllListeners('transcript:auto-synced');
+  },
+
+  /**
+   * Listen for media update events (background processing complete)
+   * Triggered when thumbnail/waveform generation finishes
+   * @param {Function} callback - Receives updated media object
+   */
+  onMediaUpdated: (callback) => {
+    ipcRenderer.on('media:updated', (event, data) => callback(data));
+  },
+
+  /**
+   * Remove media update listener
+   */
+  removeMediaUpdatedListener: () => {
+    ipcRenderer.removeAllListeners('media:updated');
+  },
+
+  /**
+   * Listen for background processing status changes
+   * @param {Function} callback - Receives { processing: boolean, count: number }
+   */
+  onBackgroundStatus: (callback) => {
+    ipcRenderer.on('background:status', (event, data) => callback(data));
+  },
+
+  /**
+   * Remove background status listener
+   */
+  removeBackgroundStatusListener: () => {
+    ipcRenderer.removeAllListeners('background:status');
   }
 });
 

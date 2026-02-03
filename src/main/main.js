@@ -54,6 +54,7 @@ function initializeDatabase() {
       parent_id TEXT,
       name TEXT NOT NULL,
       colour TEXT DEFAULT 'grey',
+      bin_type TEXT DEFAULT 'bin',
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
       FOREIGN KEY (parent_id) REFERENCES bins(id) ON DELETE CASCADE
     );
@@ -77,9 +78,10 @@ function initializeDatabase() {
       date_created DATETIME,
       metadata_raw TEXT,
       has_transcript INTEGER DEFAULT 0,
-      waveform_path TEXT,
+      waveform_data TEXT,
       audio_channels INTEGER,
       thumbnail_path TEXT,
+      processing_status TEXT DEFAULT 'pending',
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
       FOREIGN KEY (bin_id) REFERENCES bins(id) ON DELETE SET NULL
     );
@@ -184,12 +186,162 @@ try {
   console.error('Migration error:', error);
 }
 
+// Migration: Add waveform_data column if it doesn't exist
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasWaveformData = tableInfo.some(col => col.name === 'waveform_data');
+
+  if (!hasWaveformData) {
+    console.log('Running migration: Adding waveform_data column to media_library');
+    db.prepare('ALTER TABLE media_library ADD COLUMN waveform_data TEXT').run();
+  }
+} catch (error) {
+  console.error('Migration error (waveform_data):', error);
+}
+
+// Migration: Add processing_status column if it doesn't exist
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasProcessingStatus = tableInfo.some(col => col.name === 'processing_status');
+
+  if (!hasProcessingStatus) {
+    console.log('Running migration: Adding processing_status column to media_library');
+    db.prepare("ALTER TABLE media_library ADD COLUMN processing_status TEXT DEFAULT 'complete'").run();
+  }
+} catch (error) {
+  console.error('Migration error (processing_status):', error);
+}
+
+// Migration: Add bin_type column to bins if it doesn't exist
+try {
+  const tableInfo = db.pragma('table_info(bins)');
+  const hasBinType = tableInfo.some(col => col.name === 'bin_type');
+
+  if (!hasBinType) {
+    console.log('Running migration: Adding bin_type column to bins');
+    db.prepare("ALTER TABLE bins ADD COLUMN bin_type TEXT DEFAULT 'bin'").run();
+  }
+} catch (error) {
+  console.error('Migration error (bin_type):', error);
+}
+
+// Migration: Add classification column to media_library if it doesn't exist
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasClassification = tableInfo.some(col => col.name === 'classification');
+
+  if (!hasClassification) {
+    console.log('Running migration: Adding classification column to media_library');
+    db.prepare("ALTER TABLE media_library ADD COLUMN classification TEXT").run();
+  }
+} catch (error) {
+  console.error('Migration error (classification):', error);
+}
+
+// Migration: Add asset_shot_type column to media_library if it doesn't exist
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasShotType = tableInfo.some(col => col.name === 'asset_shot_type');
+
+  if (!hasShotType) {
+    console.log('Running migration: Adding asset_shot_type column to media_library');
+    db.prepare("ALTER TABLE media_library ADD COLUMN asset_shot_type TEXT").run();
+  }
+} catch (error) {
+  console.error('Migration error (asset_shot_type):', error);
+}
+
+// Migration: Add asset_keywords column to media_library if it doesn't exist
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasKeywords = tableInfo.some(col => col.name === 'asset_keywords');
+
+  if (!hasKeywords) {
+    console.log('Running migration: Adding asset_keywords column to media_library');
+    db.prepare("ALTER TABLE media_library ADD COLUMN asset_keywords TEXT").run();
+  }
+} catch (error) {
+  console.error('Migration error (asset_keywords):', error);
+}
+
 // =============================================================================
 // ELECTRON WINDOW SETUP
 // =============================================================================
 
 let mainWindow;
 const transcriptWatchers = new Map(); // Track active watchers per project
+let backgroundProcessingCount = 0; // Track number of items being processed in background
+
+/**
+ * Process media assets in background (thumbnails and waveforms)
+ * @param {string} mediaId - Media asset ID
+ * @param {string} filePath - Path to media file
+ * @param {string} mediaCategory - 'video', 'audio', or 'image'
+ * @param {number} audioChannels - Number of audio channels
+ */
+async function processMediaInBackground(mediaId, filePath, mediaCategory, audioChannels) {
+  backgroundProcessingCount++;
+  notifyBackgroundStatus();
+
+  let thumbnailPath = null;
+  let waveformData = null;
+  let processingStatus = 'complete';
+
+  try {
+    if (mediaCategory === 'image') {
+      // Generate image thumbnail
+      thumbnailPath = await generateImageThumbnail(filePath, mediaId);
+    } else if (mediaCategory === 'audio') {
+      // Generate waveform for audio files
+      waveformData = await generateWaveformData(filePath, audioChannels);
+    } else {
+      // VIDEO: Generate both thumbnail and waveform
+      thumbnailPath = await generateVideoThumbnail(filePath, mediaId);
+      if (audioChannels > 0) {
+        waveformData = await generateWaveformData(filePath, audioChannels);
+      }
+    }
+  } catch (error) {
+    console.error(`Background processing error for ${mediaId}:`, error.message);
+    processingStatus = 'error';
+  }
+
+  // Update database with results
+  try {
+    db.prepare(`
+      UPDATE media_library
+      SET thumbnail_path = ?, waveform_data = ?, processing_status = ?
+      WHERE id = ?
+    `).run(thumbnailPath, waveformData, processingStatus, mediaId);
+
+    // Get updated record
+    const updatedMedia = db.prepare('SELECT * FROM media_library WHERE id = ?').get(mediaId);
+
+    // Notify renderer
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('media:updated', updatedMedia);
+    }
+
+    console.log(`Background processing complete for ${mediaId}: status=${processingStatus}`);
+  } catch (dbError) {
+    console.error(`Database update error for ${mediaId}:`, dbError.message);
+  }
+
+  backgroundProcessingCount--;
+  notifyBackgroundStatus();
+}
+
+/**
+ * Notify renderer of background processing status
+ */
+function notifyBackgroundStatus() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('background:status', {
+      processing: backgroundProcessingCount > 0,
+      count: backgroundProcessingCount
+    });
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -404,6 +556,168 @@ function generateVideoThumbnail(videoPath, mediaId) {
   });
 }
 
+/**
+ * Generate multichannel waveform data from audio in a media file
+ * Extracts audio samples per channel and downsamples to normalized amplitude arrays (0.0 to 1.0)
+ * @param {string} filePath - Path to media file
+ * @param {number} numChannels - Number of audio channels
+ * @param {number} targetSamples - Number of waveform points per channel (default 500)
+ * @returns {Promise<string|null>} JSON string of multichannel data { "0": [...], "1": [...] } or null
+ */
+function generateWaveformData(filePath, numChannels = 2, targetSamples = 500) {
+  return new Promise((resolve) => {
+    if (!filePath || !fs.existsSync(filePath)) {
+      return resolve(null);
+    }
+
+    const chunks = [];
+    const actualChannels = Math.max(1, Math.min(numChannels, 8)); // Limit to 8 channels max
+
+    // Extract audio as raw PCM (signed 16-bit, preserve channels, 8000Hz for efficiency)
+    ffmpeg(filePath)
+      .audioFrequency(8000)       // Downsample to 8kHz
+      .audioChannels(actualChannels) // Preserve channel count (up to limit)
+      .format('s16le')            // Raw signed 16-bit little-endian PCM
+      .on('error', (err) => {
+        // No audio stream or error - return null
+        if (err.message.includes('does not contain any stream') ||
+            err.message.includes('Output file is empty') ||
+            err.message.includes('no audio')) {
+          console.log(`No audio stream in: ${path.basename(filePath)}`);
+        } else {
+          console.error(`Waveform generation error for ${path.basename(filePath)}:`, err.message);
+        }
+        resolve(null);
+      })
+      .on('end', () => {
+        try {
+          // Combine all chunks into a single buffer
+          const buffer = Buffer.concat(chunks);
+
+          if (buffer.length < 4) {
+            console.log(`Insufficient audio data in: ${path.basename(filePath)}`);
+            return resolve(null);
+          }
+
+          // Calculate bytes per sample frame (2 bytes per sample × channels)
+          const bytesPerFrame = 2 * actualChannels;
+          const totalFrames = Math.floor(buffer.length / bytesPerFrame);
+
+          if (totalFrames === 0) {
+            return resolve(null);
+          }
+
+          // Initialize channel sample arrays
+          const channelSamples = {};
+          for (let ch = 0; ch < actualChannels; ch++) {
+            channelSamples[ch] = [];
+          }
+
+          // Deinterleave samples into separate channels
+          for (let frame = 0; frame < totalFrames; frame++) {
+            for (let ch = 0; ch < actualChannels; ch++) {
+              const offset = frame * bytesPerFrame + ch * 2;
+              if (offset + 1 < buffer.length) {
+                channelSamples[ch].push(buffer.readInt16LE(offset));
+              }
+            }
+          }
+
+          // Generate waveform for each channel
+          const waveformData = {};
+          const samplesPerPoint = Math.max(1, Math.floor(totalFrames / targetSamples));
+
+          for (let ch = 0; ch < actualChannels; ch++) {
+            const samples = channelSamples[ch];
+            const channelWaveform = [];
+
+            for (let i = 0; i < targetSamples && i * samplesPerPoint < samples.length; i++) {
+              const startIdx = i * samplesPerPoint;
+              const endIdx = Math.min(startIdx + samplesPerPoint, samples.length);
+
+              // Find max absolute amplitude in this chunk (peak detection)
+              let maxAmplitude = 0;
+              for (let j = startIdx; j < endIdx; j++) {
+                const absValue = Math.abs(samples[j]);
+                if (absValue > maxAmplitude) {
+                  maxAmplitude = absValue;
+                }
+              }
+
+              // Normalize to 0.0 - 1.0 range (Int16 max is 32767)
+              const normalizedValue = Math.min(1.0, maxAmplitude / 32767);
+              channelWaveform.push(parseFloat(normalizedValue.toFixed(4)));
+            }
+
+            waveformData[ch.toString()] = channelWaveform;
+          }
+
+          console.log(`Multichannel waveform generated: ${actualChannels} channels, ${waveformData["0"]?.length || 0} points each for ${path.basename(filePath)}`);
+          resolve(JSON.stringify(waveformData));
+        } catch (err) {
+          console.error(`Waveform processing error:`, err.message);
+          resolve(null);
+        }
+      })
+      .pipe()
+      .on('data', (chunk) => {
+        chunks.push(chunk);
+      });
+  });
+}
+
+/**
+ * Generate thumbnail for an image file
+ * Creates a smaller version of the image for display in the media pool
+ * @param {string} imagePath - Path to image file
+ * @param {string} mediaId - Media UUID
+ * @returns {Promise<string|null>} Path to generated thumbnail or null if error
+ */
+function generateImageThumbnail(imagePath, mediaId) {
+  return new Promise((resolve) => {
+    if (!imagePath || !fs.existsSync(imagePath)) {
+      return resolve(null);
+    }
+
+    const thumbnailFileName = `${mediaId}.jpg`;
+    const thumbnailPath = path.join(mediaThumbnailsPath, thumbnailFileName);
+
+    ffmpeg(imagePath)
+      .outputOptions([
+        '-vf', 'scale=320:-1',  // Width 320px, height auto-scaled
+        '-q:v', '2'             // High quality JPEG
+      ])
+      .output(thumbnailPath)
+      .on('end', () => {
+        console.log(`Image thumbnail generated: ${thumbnailFileName}`);
+        resolve(thumbnailPath);
+      })
+      .on('error', (err) => {
+        console.error(`Error generating image thumbnail for ${path.basename(imagePath)}:`, err.message);
+        resolve(null);
+      })
+      .run();
+  });
+}
+
+/**
+ * Determine media category from file extension
+ * @param {string} filePath - Path to media file
+ * @returns {'video'|'audio'|'image'|'unknown'}
+ */
+function getMediaCategory(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+
+  const videoExtensions = ['.mp4', '.mov', '.mxf', '.avi', '.mkv', '.mts', '.m2ts', '.webm'];
+  const audioExtensions = ['.mp3', '.wav', '.aac', '.flac', '.ogg', '.m4a', '.aiff', '.aif'];
+  const imageExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'];
+
+  if (videoExtensions.includes(ext)) return 'video';
+  if (audioExtensions.includes(ext)) return 'audio';
+  if (imageExtensions.includes(ext)) return 'image';
+  return 'unknown';
+}
+
 // =============================================================================
 // IPC HANDLERS - PROJECT MANAGEMENT
 // =============================================================================
@@ -529,11 +843,14 @@ ipcMain.handle('project:select-image', async () => {
 // IPC HANDLERS - FORENSIC MEDIA INGEST
 // =============================================================================
 
-ipcMain.handle('media:import', async (event, projectId) => {
+ipcMain.handle('media:import', async (event, projectId, binId = null) => {
   const { canceled, filePaths } = await dialog.showOpenDialog({
     properties: ['openFile', 'multiSelections'],
     filters: [
+      { name: 'All Media', extensions: ['mp4', 'mov', 'mxf', 'avi', 'mkv', 'mts', 'm2ts', 'mp3', 'wav', 'aac', 'flac', 'ogg', 'm4a', 'aiff', 'jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff', 'tif'] },
       { name: 'Video Files', extensions: ['mp4', 'mov', 'mxf', 'avi', 'mkv', 'mts', 'm2ts'] },
+      { name: 'Audio Files', extensions: ['mp3', 'wav', 'aac', 'flac', 'ogg', 'm4a', 'aiff'] },
+      { name: 'Image Files', extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff', 'tif'] },
       { name: 'All Files', extensions: ['*'] }
     ],
     title: 'Import Media Files'
@@ -542,6 +859,7 @@ ipcMain.handle('media:import', async (event, projectId) => {
   if (canceled || !filePaths.length) return { success: false, count: 0 };
 
   const results = [];
+  const backgroundQueue = []; // Queue for background processing
 
   for (const filePath of filePaths) {
     try {
@@ -549,8 +867,9 @@ ipcMain.handle('media:import', async (event, projectId) => {
       const fileName = path.basename(filePath);
       const cleanName = path.parse(fileName).name;
       const fileStats = fs.statSync(filePath);
+      const mediaCategory = getMediaCategory(filePath);
 
-      // Execute FFprobe forensic scan
+      // PART A: Execute FFprobe forensic scan for basic metadata (immediate)
       const metadata = await new Promise((resolve, reject) => {
         ffmpeg.ffprobe(filePath, (err, data) => {
           if (err) reject(err);
@@ -558,53 +877,82 @@ ipcMain.handle('media:import', async (event, projectId) => {
         });
       });
 
-      // Extract video stream metadata
+      // Initialize variables with defaults
+      let duration = 0;
+      let width = 0;
+      let height = 0;
+      let fps = 0;
+      let startTc = '00:00:00:00';
+      let totalFrames = 0;
+      let audioChannels = 0;
+
+      const fileSize = fileStats.size;
+      const dateCreated = metadata.format.tags?.creation_time ||
+                         fileStats.birthtime.toISOString();
+
+      // Extract streams
       const videoStream = metadata.streams.find(s => s.codec_type === 'video');
       const dataStream = metadata.streams.find(s => s.codec_type === 'data');
       const audioStreams = metadata.streams.filter(s => s.codec_type === 'audio');
 
-      const duration = metadata.format.duration || 0;
-      const width = videoStream?.width || 0;
-      const height = videoStream?.height || 0;
+      // Determine media type label
+      let mediaType;
+      if (mediaCategory === 'image') {
+        mediaType = 'Image';
+        width = videoStream?.width || 0;
+        height = videoStream?.height || 0;
+      } else if (mediaCategory === 'audio') {
+        mediaType = 'Audio';
+        duration = metadata.format.duration || 0;
+        audioChannels = audioStreams.length > 0 ? (audioStreams[0].channels || 2) : 2;
+      } else {
+        // VIDEO: Full metadata extraction
+        mediaType = metadata.format.format_long_name || 'Video';
+        duration = metadata.format.duration || 0;
+        width = videoStream?.width || 0;
+        height = videoStream?.height || 0;
+        audioChannels = audioStreams.length > 0 ? (audioStreams[0].channels || 0) : 0;
 
-      // Parse FPS (handle fraction format like "25/1")
-      let fps = 0;
-      if (videoStream?.r_frame_rate) {
-        const [num, den] = videoStream.r_frame_rate.split('/').map(Number);
-        fps = den ? (num / den) : num;
+        // Parse FPS (handle fraction format like "25/1")
+        if (videoStream?.r_frame_rate) {
+          const [num, den] = videoStream.r_frame_rate.split('/').map(Number);
+          fps = den ? (num / den) : num;
+        }
+
+        startTc = dataStream?.tags?.timecode ||
+                  videoStream?.tags?.timecode ||
+                  '00:00:00:00';
+
+        totalFrames = duration * fps;
       }
 
-      const startTc = dataStream?.tags?.timecode ||
-                      videoStream?.tags?.timecode ||
-                      '00:00:00:00';
-
-      const totalFrames = duration * fps;
-      const fileSize = fileStats.size;
-      const dateCreated = metadata.format.tags?.creation_time ||
-                         fileStats.birthtime.toISOString();
-      const mediaType = metadata.format.format_long_name || 'Unknown';
-      const audioChannels = audioStreams.length > 0 ? audioStreams[0].channels : 0;
-
-      // Generate video thumbnail (extract first frame)
-      let thumbnailPath = null;
-      if (videoStream) {
-        thumbnailPath = await generateVideoThumbnail(filePath, mediaId);
+      // Determine default classification based on media category
+      let classification;
+      if (mediaCategory === 'video') {
+        classification = 'Broll';
+      } else if (mediaCategory === 'audio') {
+        classification = 'Location Sound';
+      } else if (mediaCategory === 'image') {
+        classification = 'Image';
+      } else {
+        classification = 'Other';
       }
 
-      // Insert into database
+      // PART A: Insert into database immediately with pending status
       const stmt = db.prepare(`
         INSERT INTO media_library (
-          id, project_id, file_name, clean_name, file_path,
+          id, project_id, bin_id, file_name, clean_name, file_path,
           media_type, fps, width, height, duration, file_start_tc,
           total_frames, file_size, date_created, metadata_raw,
-          has_transcript, audio_channels, thumbnail_path
+          has_transcript, audio_channels, thumbnail_path, waveform_data, processing_status, classification
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       stmt.run(
         mediaId,
         projectId,
+        binId,  // Import into current bin (or null for root)
         fileName,
         cleanName,
         filePath,
@@ -620,14 +968,23 @@ ipcMain.handle('media:import', async (event, projectId) => {
         JSON.stringify(metadata),
         0, // has_transcript
         audioChannels,
-        thumbnailPath
+        null, // thumbnail_path - will be set by background processing
+        null, // waveform_data - will be set by background processing
+        'pending', // processing_status
+        classification
       );
 
-      // Update project modified time
-      db.prepare('UPDATE projects SET modified_at = ? WHERE id = ?')
-        .run(new Date().toISOString(), projectId);
+      // Queue for background processing (PART B)
+      backgroundQueue.push({
+        mediaId,
+        filePath,
+        mediaCategory,
+        audioChannels
+      });
 
-      results.push({ success: true, mediaId, fileName });
+      // Get the inserted record to return immediately
+      const insertedMedia = db.prepare('SELECT * FROM media_library WHERE id = ?').get(mediaId);
+      results.push({ success: true, mediaId, fileName, media: insertedMedia });
 
       // Note: Transcripts are NOT auto-checked here
       // User must explicitly click "Sync Transcripts" button
@@ -648,6 +1005,20 @@ ipcMain.handle('media:import', async (event, projectId) => {
       console.error(`Failed to import ${fileName}: ${errorMessage}`);
       results.push({ success: false, fileName, error: errorMessage });
     }
+  }
+
+  // Update project modified time
+  db.prepare('UPDATE projects SET modified_at = ? WHERE id = ?')
+    .run(new Date().toISOString(), projectId);
+
+  // PART B: Trigger background processing for thumbnails and waveforms
+  // This runs AFTER returning the response to the renderer
+  if (backgroundQueue.length > 0) {
+    setImmediate(() => {
+      backgroundQueue.forEach(item => {
+        processMediaInBackground(item.mediaId, item.filePath, item.mediaCategory, item.audioChannels);
+      });
+    });
   }
 
   return { success: true, count: results.length, results };
@@ -688,6 +1059,139 @@ ipcMain.handle('media:clear-all', async (event, projectId) => {
 ipcMain.handle('media:move-to-bin', async (event, mediaId, binId) => {
   db.prepare('UPDATE media_library SET bin_id = ? WHERE id = ?').run(binId, mediaId);
   return { success: true };
+});
+
+ipcMain.handle('media:update-classification', async (event, mediaId, classification) => {
+  db.prepare('UPDATE media_library SET classification = ? WHERE id = ?').run(classification, mediaId);
+  const updatedMedia = db.prepare('SELECT * FROM media_library WHERE id = ?').get(mediaId);
+  return { success: true, media: updatedMedia };
+});
+
+ipcMain.handle('media:update-shot-type', async (event, mediaId, shotType) => {
+  db.prepare('UPDATE media_library SET asset_shot_type = ? WHERE id = ?').run(shotType, mediaId);
+  const updatedMedia = db.prepare('SELECT * FROM media_library WHERE id = ?').get(mediaId);
+  return { success: true, media: updatedMedia };
+});
+
+ipcMain.handle('media:update-keywords', async (event, mediaId, keywords) => {
+  // Normalize keywords: split by space, comma, or both, then rejoin with ", "
+  let normalizedKeywords = null;
+  if (keywords && keywords.trim()) {
+    const keywordArray = keywords
+      .split(/[\s,]+/)  // Split by spaces and/or commas
+      .map(k => k.trim())
+      .filter(k => k.length > 0);  // Remove empty strings
+    normalizedKeywords = keywordArray.join(', ');
+  }
+  db.prepare('UPDATE media_library SET asset_keywords = ? WHERE id = ?').run(normalizedKeywords, mediaId);
+  const updatedMedia = db.prepare('SELECT * FROM media_library WHERE id = ?').get(mediaId);
+  return { success: true, media: updatedMedia };
+});
+
+ipcMain.handle('media:get-waveform', async (event, mediaId) => {
+  const media = db.prepare('SELECT waveform_data FROM media_library WHERE id = ?').get(mediaId);
+  if (!media || !media.waveform_data) {
+    return null;
+  }
+  try {
+    return JSON.parse(media.waveform_data);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('media:regenerate-waveform', async (event, mediaId) => {
+  const media = db.prepare('SELECT file_path, audio_channels FROM media_library WHERE id = ?').get(mediaId);
+
+  if (!media) {
+    return { success: false, error: 'Media not found' };
+  }
+
+  if (!media.audio_channels || media.audio_channels === 0) {
+    return { success: false, error: 'No audio in file' };
+  }
+
+  const waveformData = await generateWaveformData(media.file_path);
+
+  if (!waveformData) {
+    return { success: false, error: 'Failed to generate waveform' };
+  }
+
+  db.prepare('UPDATE media_library SET waveform_data = ? WHERE id = ?').run(waveformData, mediaId);
+
+  return { success: true, waveformData: JSON.parse(waveformData) };
+});
+
+// Search media by file name, keywords, transcript content, and speaker labels
+ipcMain.handle('media:search', async (event, projectId, searchTerm, binId = null) => {
+  if (!searchTerm || !searchTerm.trim()) {
+    return { success: true, matchingIds: [] };
+  }
+
+  const searchPattern = `%${searchTerm.trim()}%`;
+
+  // Helper function to get all descendant bin IDs (recursive)
+  const getDescendantBinIds = (parentBinId) => {
+    const descendants = [];
+    const queue = [parentBinId];
+
+    while (queue.length > 0) {
+      const currentId = queue.shift();
+      descendants.push(currentId);
+
+      const children = db.prepare('SELECT id FROM bins WHERE parent_id = ?').all(currentId);
+      children.forEach(child => queue.push(child.id));
+    }
+
+    return descendants;
+  };
+
+  // Build bin filter
+  let binFilter = '';
+  let binParams = [];
+
+  if (binId !== null) {
+    // Search in specific bin and its children
+    const binIds = getDescendantBinIds(binId);
+    const placeholders = binIds.map(() => '?').join(',');
+    binFilter = `AND m.bin_id IN (${placeholders})`;
+    binParams = binIds;
+  }
+  // If binId is null, search all media in the project (no bin filter)
+
+  // Search in media fields (file_name, clean_name, asset_keywords)
+  const mediaMatches = db.prepare(`
+    SELECT DISTINCT m.id
+    FROM media_library m
+    WHERE m.project_id = ?
+    AND (
+      m.file_name LIKE ?
+      OR m.clean_name LIKE ?
+      OR m.asset_keywords LIKE ?
+    )
+    ${binFilter}
+  `).all(projectId, searchPattern, searchPattern, searchPattern, ...binParams);
+
+  // Search in transcript segments (segment_text) and speakers
+  const transcriptMatches = db.prepare(`
+    SELECT DISTINCT m.id
+    FROM media_library m
+    JOIN transcript_segments ts ON ts.asset_id = m.id
+    WHERE m.project_id = ?
+    AND (
+      ts.segment_text LIKE ?
+      OR ts.speaker LIKE ?
+    )
+    ${binFilter}
+  `).all(projectId, searchPattern, searchPattern, ...binParams);
+
+  // Combine unique IDs
+  const allMatchIds = new Set([
+    ...mediaMatches.map(m => m.id),
+    ...transcriptMatches.map(m => m.id)
+  ]);
+
+  return { success: true, matchingIds: Array.from(allMatchIds) };
 });
 
 // =============================================================================
@@ -788,13 +1292,13 @@ ipcMain.handle('transcript:search', async (event, projectId, searchTerm) => {
 // IPC HANDLERS - BIN MANAGEMENT
 // =============================================================================
 
-ipcMain.handle('bin:create', async (event, projectId, name, parentId = null, colour = 'grey') => {
+ipcMain.handle('bin:create', async (event, projectId, name, parentId = null, colour = 'grey', binType = 'bin') => {
   const id = uuidv4();
 
   db.prepare(`
-    INSERT INTO bins (id, project_id, parent_id, name, colour)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(id, projectId, parentId, name, colour);
+    INSERT INTO bins (id, project_id, parent_id, name, colour, bin_type)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, projectId, parentId, name, colour, binType);
 
   return { success: true, binId: id };
 });
