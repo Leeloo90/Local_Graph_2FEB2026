@@ -168,6 +168,33 @@ function initializeDatabase() {
       FOREIGN KEY (asset_id) REFERENCES media_library(id) ON DELETE CASCADE,
       FOREIGN KEY (parent_id) REFERENCES nodes(id) ON DELETE SET NULL
     );
+
+    -- 9. MULTICAMS TABLE (Forensic Sync Engine)
+    CREATE TABLE IF NOT EXISTS multicams (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      bin_id TEXT,
+      colour TEXT DEFAULT '#F59E0B',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY (bin_id) REFERENCES bins(id) ON DELETE SET NULL
+    );
+
+    -- 10. MULTICAM MEMBERS TABLE (Clip relationships within a multicam)
+    CREATE TABLE IF NOT EXISTS multicam_members (
+      id TEXT PRIMARY KEY,
+      multicam_id TEXT NOT NULL,
+      media_id TEXT NOT NULL,
+      offset_samples INTEGER DEFAULT 0,
+      island_id INTEGER DEFAULT 0,
+      order_weight INTEGER DEFAULT 0,
+      is_anchor INTEGER DEFAULT 0,
+      track_index INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (multicam_id) REFERENCES multicams(id) ON DELETE CASCADE,
+      FOREIGN KEY (media_id) REFERENCES media_library(id) ON DELETE CASCADE
+    );
   `);
 }
 
@@ -262,6 +289,32 @@ try {
   }
 } catch (error) {
   console.error('Migration error (asset_keywords):', error);
+}
+
+// Migration: Add asset_type column to media_library if it doesn't exist (clip vs multicam)
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasAssetType = tableInfo.some(col => col.name === 'asset_type');
+
+  if (!hasAssetType) {
+    console.log('Running migration: Adding asset_type column to media_library');
+    db.prepare("ALTER TABLE media_library ADD COLUMN asset_type TEXT DEFAULT 'clip'").run();
+  }
+} catch (error) {
+  console.error('Migration error (asset_type):', error);
+}
+
+// Migration: Add multicam_id column to media_library for virtual multicam assets
+try {
+  const tableInfo = db.pragma('table_info(media_library)');
+  const hasMulticamId = tableInfo.some(col => col.name === 'multicam_id');
+
+  if (!hasMulticamId) {
+    console.log('Running migration: Adding multicam_id column to media_library');
+    db.prepare("ALTER TABLE media_library ADD COLUMN multicam_id TEXT").run();
+  }
+} catch (error) {
+  console.error('Migration error (multicam_id):', error);
 }
 
 // =============================================================================
@@ -375,6 +428,10 @@ app.on('window-all-closed', () => {
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
+
+// =============================================================================
+// FORENSIC MULTICAM SYNC ENGINE (Removed - will use XML import instead)
+// =============================================================================
 
 // =============================================================================
 // FORENSIC TRANSCRIPT PROCESSING ENGINE
@@ -1194,6 +1251,225 @@ ipcMain.handle('media:search', async (event, projectId, searchTerm, binId = null
   return { success: true, matchingIds: Array.from(allMatchIds) };
 });
 
+
+// Get multicam details including all members
+ipcMain.handle('multicam:get', async (event, multicamId) => {
+  const multicam = db.prepare('SELECT * FROM multicams WHERE id = ?').get(multicamId);
+  if (!multicam) return null;
+
+  const members = db.prepare(`
+    SELECT mm.*, ml.file_name, ml.clean_name, ml.file_path, ml.duration,
+           ml.thumbnail_path, ml.waveform_data, ml.media_type, ml.fps
+    FROM multicam_members mm
+    JOIN media_library ml ON mm.media_id = ml.id
+    WHERE mm.multicam_id = ?
+    ORDER BY mm.island_id, mm.track_index
+  `).all(multicamId);
+
+  return { ...multicam, members };
+});
+
+// Get multicam by media_library id (for virtual assets)
+ipcMain.handle('multicam:get-by-media', async (event, mediaId) => {
+  const media = db.prepare('SELECT multicam_id FROM media_library WHERE id = ?').get(mediaId);
+  if (!media?.multicam_id) return null;
+
+  return db.prepare('SELECT * FROM multicams WHERE id = ?').get(media.multicam_id);
+});
+
+/**
+ * Check if a multicam has complete transcript coverage
+ * Returns true if all clips have transcripts (no gaps in timeline)
+ */
+function checkMulticamTranscriptCoverage(multicamId) {
+  const members = db.prepare(`
+    SELECT mm.*, ml.has_transcript, ml.duration
+    FROM multicam_members mm
+    JOIN media_library ml ON mm.media_id = ml.id
+    WHERE mm.multicam_id = ?
+    ORDER BY mm.island_id, mm.track_index
+  `).all(multicamId);
+
+  if (members.length === 0) return false;
+
+  // Check if all members have transcripts
+  const allHaveTranscripts = members.every(m => m.has_transcript === 1);
+  return allHaveTranscripts;
+}
+
+/**
+ * Parse timecode string to seconds (HH:MM:SS:FF or HH:MM:SS.mmm)
+ */
+function parseTimecodeToSeconds(tc, fps = 25) {
+  if (!tc) return 0;
+
+  // Handle HH:MM:SS:FF format
+  if (tc.includes(':') && tc.split(':').length === 4) {
+    const [hours, minutes, seconds, frames] = tc.split(':').map(Number);
+    return hours * 3600 + minutes * 60 + seconds + (frames / fps);
+  }
+
+  // Handle HH:MM:SS.mmm or HH:MM:SS format
+  const parts = tc.split(':');
+  if (parts.length === 3) {
+    const hours = Number(parts[0]);
+    const minutes = Number(parts[1]);
+    const seconds = Number(parts[2]);
+    return hours * 3600 + minutes * 60 + seconds;
+  }
+
+  return 0;
+}
+
+/**
+ * Generate combined transcript for a multicam
+ * Combines transcripts from all member clips, handling overlaps by using the earliest starting transcript
+ * and switching when it ends if another continues
+ */
+function generateMulticamTranscript(multicamId) {
+  // Check coverage first
+  if (!checkMulticamTranscriptCoverage(multicamId)) {
+    console.log(`Multicam ${multicamId} does not have complete transcript coverage`);
+    return null;
+  }
+
+  const members = db.prepare(`
+    SELECT mm.*, ml.has_transcript, ml.duration, ml.fps
+    FROM multicam_members mm
+    JOIN media_library ml ON mm.media_id = ml.id
+    WHERE mm.multicam_id = ?
+    ORDER BY mm.island_id, mm.offset_samples, mm.track_index
+  `).all(multicamId);
+
+  // Collect ALL segments from ALL clips with their adjusted timeline positions
+  const allSegmentsWithPositions = [];
+
+  for (const member of members) {
+    if (member.has_transcript !== 1) continue;
+
+    // Get segments for this member
+    const segments = db.prepare(`
+      SELECT * FROM transcript_segments
+      WHERE asset_id = ?
+      ORDER BY time_in
+    `).all(member.media_id);
+
+    // Calculate time offset based on member offset_samples
+    // Assuming 50 samples/second from sync fingerprint
+    const timeOffsetSeconds = member.offset_samples / 50;
+    const fps = member.fps || 25;
+
+    for (const segment of segments) {
+      // Get words for this segment
+      const words = db.prepare(`
+        SELECT * FROM transcript_words
+        WHERE segment_id = ?
+        ORDER BY word_map
+      `).all(segment.id);
+
+      // Calculate adjusted timeline positions
+      const adjustedStartSeconds = parseTimecodeToSeconds(segment.time_in, fps) + timeOffsetSeconds;
+      const adjustedEndSeconds = parseTimecodeToSeconds(segment.time_out, fps) + timeOffsetSeconds;
+
+      allSegmentsWithPositions.push({
+        segment,
+        words,
+        timeOffsetSeconds,
+        adjustedStartSeconds,
+        adjustedEndSeconds,
+        original_media_id: member.media_id,
+        fps
+      });
+    }
+  }
+
+  // Sort by adjusted start time (earliest first)
+  allSegmentsWithPositions.sort((a, b) => a.adjustedStartSeconds - b.adjustedStartSeconds);
+
+  // Process segments, skipping overlaps
+  const combinedSegments = [];
+  const combinedWords = [];
+  let currentTimelineEnd = -1; // Track where we are in the timeline
+
+  for (const item of allSegmentsWithPositions) {
+    const { segment, words, timeOffsetSeconds, adjustedStartSeconds, adjustedEndSeconds, original_media_id } = item;
+
+    // Skip if this segment starts before our current timeline end (overlap)
+    if (adjustedStartSeconds < currentTimelineEnd) {
+      // Check if this segment extends beyond our current end
+      if (adjustedEndSeconds > currentTimelineEnd) {
+        // This segment continues after the current one ends, but we skip the overlapping part
+        console.log(`Skipping overlapping start of segment from ${segment.time_in} to ${segment.time_out} (offset: ${timeOffsetSeconds.toFixed(1)}s)`);
+      }
+      continue;
+    }
+
+    // Add segment to combined transcript with adjusted timecodes
+    combinedSegments.push({
+      ...segment,
+      adjusted_time_in: adjustedStartSeconds,
+      adjusted_time_out: adjustedEndSeconds,
+      original_media_id
+    });
+
+    // Add words with time offset information
+    words.forEach(word => {
+      combinedWords.push({
+        ...word,
+        original_media_id,
+        time_offset: timeOffsetSeconds
+      });
+    });
+
+    // Update timeline position
+    currentTimelineEnd = adjustedEndSeconds;
+
+    console.log(`Including segment: ${segment.speaker} "${segment.segment_text.substring(0, 50)}..." (${adjustedStartSeconds.toFixed(1)}s - ${adjustedEndSeconds.toFixed(1)}s)`);
+  }
+
+  console.log(`Combined transcript: ${combinedSegments.length} segments from ${members.length} clips`);
+
+  return {
+    segments: combinedSegments,
+    words: combinedWords,
+    hasCoverage: true
+  };
+}
+
+// Check if multicam has complete transcript coverage
+ipcMain.handle('multicam:check-transcript-coverage', async (event, multicamId) => {
+  return checkMulticamTranscriptCoverage(multicamId);
+});
+
+// Get combined transcript for multicam
+ipcMain.handle('multicam:get-transcript', async (event, multicamId) => {
+  const transcript = generateMulticamTranscript(multicamId);
+  if (!transcript) {
+    return { success: false, hasCoverage: false };
+  }
+
+  return { success: true, ...transcript };
+});
+
+// Update track assignments for multicam members
+ipcMain.handle('multicam:update-tracks', async (event, updates) => {
+  // updates is an array of { memberId, trackIndex }
+  try {
+    const updateStmt = db.prepare('UPDATE multicam_members SET track_index = ? WHERE id = ?');
+
+    db.transaction(() => {
+      for (const update of updates) {
+        updateStmt.run(update.trackIndex, update.memberId);
+      }
+    })();
+
+    return { success: true };
+  } catch (error) {
+    console.error('Error updating track assignments:', error);
+    return { success: false, error: error.message };
+  }
+});
+
 // =============================================================================
 // IPC HANDLERS - TRANSCRIPT MANAGEMENT
 // =============================================================================
@@ -1246,6 +1522,11 @@ ipcMain.handle('transcript:sync', async (event, projectId) => {
     console.log(`Auto-watcher activated for project ${projectId}`);
   }
 
+  // Notify renderer about transcript updates for multicam refresh
+  if (processed > 0 && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('transcripts:updated', { projectId, processedCount: processed });
+  }
+
   return {
     success: true,
     totalFiles: files.length,
@@ -1286,6 +1567,110 @@ ipcMain.handle('transcript:search', async (event, projectId, searchTerm) => {
     ORDER BY m.file_name, tw.time_in
     LIMIT 100
   `).all(projectId, `%${searchTerm}%`);
+});
+
+// Update a single transcript segment (speaker and/or text)
+ipcMain.handle('transcript:update-segment', async (event, segmentId, updates) => {
+  const { speaker, segment_text } = updates;
+
+  if (speaker !== undefined) {
+    db.prepare('UPDATE transcript_segments SET speaker = ? WHERE id = ?').run(speaker, segmentId);
+    // Also update speaker in words for this segment
+    db.prepare('UPDATE transcript_words SET speaker = ? WHERE segment_id = ?').run(speaker, segmentId);
+  }
+
+  if (segment_text !== undefined) {
+    db.prepare('UPDATE transcript_segments SET segment_text = ? WHERE id = ?').run(segment_text, segmentId);
+  }
+
+  const updated = db.prepare('SELECT * FROM transcript_segments WHERE id = ?').get(segmentId);
+  return { success: true, segment: updated };
+});
+
+// Update a single word in transcript
+ipcMain.handle('transcript:update-word', async (event, wordId, updates) => {
+  const { word, speaker } = updates;
+
+  if (word !== undefined) {
+    db.prepare('UPDATE transcript_words SET word = ? WHERE id = ?').run(word, wordId);
+  }
+
+  if (speaker !== undefined) {
+    db.prepare('UPDATE transcript_words SET speaker = ? WHERE id = ?').run(speaker, wordId);
+  }
+
+  const updated = db.prepare('SELECT * FROM transcript_words WHERE id = ?').get(wordId);
+
+  // Rebuild segment_text from all words in this segment
+  if (updated) {
+    const allWords = db.prepare(`
+      SELECT word FROM transcript_words
+      WHERE segment_id = ?
+      ORDER BY word_map
+    `).all(updated.segment_id);
+
+    const rebuiltText = allWords.map(w => w.word).join(' ');
+
+    db.prepare('UPDATE transcript_segments SET segment_text = ? WHERE id = ?')
+      .run(rebuiltText, updated.segment_id);
+  }
+
+  return { success: true, word: updated };
+});
+
+// Global speaker rename - replace all instances of a speaker label with a new one
+ipcMain.handle('transcript:rename-speaker-global', async (event, assetId, oldSpeaker, newSpeaker) => {
+  const segmentResult = db.prepare(`
+    UPDATE transcript_segments
+    SET speaker = ?
+    WHERE asset_id = ? AND speaker = ?
+  `).run(newSpeaker, assetId, oldSpeaker);
+
+  const wordResult = db.prepare(`
+    UPDATE transcript_words
+    SET speaker = ?
+    WHERE asset_id = ? AND speaker = ?
+  `).run(newSpeaker, assetId, oldSpeaker);
+
+  return {
+    success: true,
+    segmentsUpdated: segmentResult.changes,
+    wordsUpdated: wordResult.changes
+  };
+});
+
+// Get all unique speakers for an asset
+ipcMain.handle('transcript:get-speakers', async (event, assetId) => {
+  const speakers = db.prepare(`
+    SELECT DISTINCT speaker FROM transcript_segments
+    WHERE asset_id = ?
+    ORDER BY speaker
+  `).all(assetId);
+
+  return speakers.map(s => s.speaker);
+});
+
+// Get full transcript data (segments with words) for editing
+ipcMain.handle('transcript:get-full', async (event, assetId) => {
+  const segments = db.prepare(`
+    SELECT * FROM transcript_segments
+    WHERE asset_id = ?
+    ORDER BY time_in
+  `).all(assetId);
+
+  // Get words for each segment
+  const getWords = db.prepare(`
+    SELECT * FROM transcript_words
+    WHERE segment_id = ?
+    ORDER BY word_map
+  `);
+
+  const fullTranscript = segments.map(segment => ({
+    ...segment,
+    words: getWords.all(segment.id)
+  }));
+
+  return fullTranscript;
 });
 
 // =============================================================================

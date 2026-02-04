@@ -425,6 +425,8 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [searchResults, setSearchResults] = useState(null); // null = no search, [] = no matches, [...] = matching IDs
+  const [multicamData, setMulticamData] = useState(null); // For Inspector multicam view
+  const [showTranscriptEditor, setShowTranscriptEditor] = useState(false);
 
   useEffect(() => {
     if (project) {
@@ -461,6 +463,23 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
       window.api.removeMediaUpdatedListener();
     };
   }, []);
+
+
+  // Listen for transcript updates to refresh multicam transcripts
+  useEffect(() => {
+    window.api.onTranscriptsUpdated(async (data) => {
+      console.log('Transcripts updated:', data);
+      // If we're viewing a multicam asset, reload its transcript
+      if (selectedAsset?.asset_type === 'multicam' && selectedAsset?.multicam_id) {
+        const multicam = await window.api.getMulticam(selectedAsset.multicam_id);
+        setMulticamData(multicam);
+      }
+    });
+
+    return () => {
+      window.api.removeTranscriptsUpdatedListener();
+    };
+  }, [selectedAsset]);
 
   useEffect(() => {
     if (selectedAsset) {
@@ -920,6 +939,7 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
     }
   };
 
+
   // Search handler with debounce
   const searchTimeoutRef = useRef(null);
   const handleSearch = async (term) => {
@@ -1344,47 +1364,63 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
             </div>
           ) : selectedAsset ? (
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {/* Media Preview - Different display based on type */}
-              {selectedAsset.media_type === 'Image' ? (
-                /* Image Preview */
-                <ImagePreview imagePath={selectedAsset.file_path} thumbnailPath={selectedAsset.thumbnail_path} />
-              ) : selectedAsset.media_type === 'Audio' ? (
-                /* Audio Preview */
-                <AudioPreview
-                  audioPath={selectedAsset.file_path}
-                  waveformData={selectedAsset.waveform_data ? JSON.parse(selectedAsset.waveform_data) : null}
+              {/* Multicam Asset View */}
+              {selectedAsset.asset_type === 'multicam' ? (
+                <MulticamInspector
+                  asset={selectedAsset}
+                  onLoadMulticam={async () => {
+                    if (selectedAsset.multicam_id) {
+                      const data = await window.api.getMulticam(selectedAsset.multicam_id);
+                      setMulticamData(data);
+                    }
+                  }}
+                  multicamData={multicamData}
                 />
               ) : (
-                /* Video Preview */
-                <VideoPlayer
-                  videoPath={selectedAsset.file_path}
-                  videoRef={videoRef}
-                  onTimeUpdate={(time, dur) => setVideoPlayback({ currentTime: time, duration: dur })}
-                />
+                <>
+                  {/* Media Preview - Different display based on type */}
+                  {selectedAsset.media_type === 'Image' ? (
+                    /* Image Preview */
+                    <ImagePreview imagePath={selectedAsset.file_path} thumbnailPath={selectedAsset.thumbnail_path} />
+                  ) : selectedAsset.media_type === 'Audio' ? (
+                    /* Audio Preview */
+                    <AudioPreview
+                      audioPath={selectedAsset.file_path}
+                      waveformData={selectedAsset.waveform_data ? JSON.parse(selectedAsset.waveform_data) : null}
+                    />
+                  ) : (
+                    /* Video Preview */
+                    <VideoPlayer
+                      videoPath={selectedAsset.file_path}
+                      videoRef={videoRef}
+                      onTimeUpdate={(time, dur) => setVideoPlayback({ currentTime: time, duration: dur })}
+                    />
+                  )}
+
+                  {/* Audio Waveform (for video files with audio) */}
+                  {selectedAsset.media_type !== 'Audio' && selectedAsset.media_type !== 'Image' && selectedAsset.audio_channels > 0 && (
+                    <div>
+                      <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Audio Waveform</h4>
+                      <WaveformCanvas
+                        data={selectedAsset.waveform_data ? JSON.parse(selectedAsset.waveform_data) : null}
+                        color="#06b6d4"
+                        height={60}
+                        playheadPosition={videoPlayback.duration > 0 ? videoPlayback.currentTime / videoPlayback.duration : 0}
+                        onSeek={(pos) => {
+                          if (videoRef.current && videoPlayback.duration > 0) {
+                            const newTime = pos * videoPlayback.duration;
+                            videoRef.current.currentTime = newTime;
+                            setVideoPlayback(prev => ({ ...prev, currentTime: newTime }));
+                          }
+                        }}
+                        interactive={true}
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
-              {/* Audio Waveform (for video files with audio) */}
-              {selectedAsset.media_type !== 'Audio' && selectedAsset.media_type !== 'Image' && selectedAsset.audio_channels > 0 && (
-                <div>
-                  <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Audio Waveform</h4>
-                  <WaveformCanvas
-                    data={selectedAsset.waveform_data ? JSON.parse(selectedAsset.waveform_data) : null}
-                    color="#06b6d4"
-                    height={60}
-                    playheadPosition={videoPlayback.duration > 0 ? videoPlayback.currentTime / videoPlayback.duration : 0}
-                    onSeek={(pos) => {
-                      if (videoRef.current && videoPlayback.duration > 0) {
-                        const newTime = pos * videoPlayback.duration;
-                        videoRef.current.currentTime = newTime;
-                        setVideoPlayback(prev => ({ ...prev, currentTime: newTime }));
-                      }
-                    }}
-                    interactive={true}
-                  />
-                </div>
-              )}
-
-              {/* File Info */}
+              {/* File Info - Show for all assets */}
               <div>
                 <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">File Information</h4>
                 <div className="space-y-1.5 text-xs">
@@ -1506,9 +1542,20 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
               {/* Transcript */}
               {selectedAsset.has_transcript === 1 && (
                 <div>
-                  <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">
-                    Transcript ({transcriptSegments.length} segments)
-                  </h4>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-xs font-semibold text-resolveAccent uppercase">
+                      Transcript ({transcriptSegments.length} segments)
+                    </h4>
+                    <button
+                      onClick={() => setShowTranscriptEditor(true)}
+                      className="px-2 py-1 bg-resolvePanelLight border border-resolveBorder rounded text-xxs hover:border-resolveAccent transition-colors flex items-center space-x-1"
+                    >
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                      </svg>
+                      <span>Edit</span>
+                    </button>
+                  </div>
                   <div className="bg-resolveBg rounded p-3 max-h-96 overflow-y-auto space-y-3">
                     {transcriptSegments.map((segment) => (
                       <div key={segment.id} className="text-xs">
@@ -1557,7 +1604,7 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
         <BinModal
           onClose={() => setShowBinModal(false)}
           onCreate={handleCreateBin}
-          bins={regularBins}
+          bins={bins}
         />
       )}
 
@@ -1566,6 +1613,18 @@ function MediaPool({ project, onBack, contextMenu, setContextMenu }) {
         <GroupModal
           onClose={() => setShowGroupModal(false)}
           onCreate={handleCreateGroup}
+        />
+      )}
+
+      {/* Transcript Editor Modal */}
+      {showTranscriptEditor && selectedAsset && (
+        <TranscriptEditor
+          asset={selectedAsset}
+          onClose={() => setShowTranscriptEditor(false)}
+          onUpdated={() => {
+            // Reload transcript segments for inspector
+            window.api.getTranscriptSegments(selectedAsset.id).then(setTranscriptSegments);
+          }}
         />
       )}
     </>
@@ -2304,7 +2363,10 @@ function ContextMenu({ x, y, items, onClose }) {
     >
       {items.map((item, index) => (
         <div key={index} className="relative">
-          {item.submenu ? (
+          {/* Divider */}
+          {item.divider ? (
+            <div className="border-t border-resolveBorder my-1" />
+          ) : item.submenu ? (
             <>
               <button
                 onMouseEnter={() => setSubmenuOpen(index)}
@@ -2332,9 +2394,14 @@ function ContextMenu({ x, y, items, onClose }) {
             </>
           ) : (
             <button
-              onClick={item.onClick}
-              className={`w-full text-left px-4 py-2 text-sm hover:bg-resolvePanelLight transition-colors ${
-                item.danger ? 'text-resolveError hover:text-white hover:bg-resolveError' : 'text-resolveText'
+              onClick={item.disabled ? undefined : item.onClick}
+              disabled={item.disabled}
+              className={`w-full text-left px-4 py-2 text-sm transition-colors ${
+                item.disabled
+                  ? 'text-resolveTextMuted cursor-not-allowed'
+                  : item.danger
+                    ? 'text-resolveError hover:text-white hover:bg-resolveError'
+                    : 'text-resolveText hover:bg-resolvePanelLight'
               }`}
             >
               {item.label}
@@ -2342,6 +2409,636 @@ function ContextMenu({ x, y, items, onClose }) {
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+// =============================================================================
+// SYNC PROGRESS MODAL
+// =============================================================================
+
+// =============================================================================
+// TRANSCRIPT EDITOR MODAL
+// =============================================================================
+
+function TranscriptEditor({ asset, onClose, onUpdated }) {
+  const [transcript, setTranscript] = useState([]);
+  const [speakers, setSpeakers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [editingWordId, setEditingWordId] = useState(null);
+  const [editedWord, setEditedWord] = useState('');
+  const [editingSegmentSpeaker, setEditingSegmentSpeaker] = useState(null); // { segmentId, speaker }
+  const [editedSpeaker, setEditedSpeaker] = useState('');
+  const [globalRenames, setGlobalRenames] = useState({}); // { oldSpeaker: newSpeaker }
+
+  // Load transcript data
+  useEffect(() => {
+    loadTranscript();
+  }, [asset?.id]);
+
+  const loadTranscript = async () => {
+    if (!asset?.id) return;
+    setLoading(true);
+    try {
+      const [fullTranscript, speakerList] = await Promise.all([
+        window.api.getFullTranscript(asset.id),
+        window.api.getTranscriptSpeakers(asset.id)
+      ]);
+      setTranscript(fullTranscript);
+      setSpeakers(speakerList);
+      // Initialize global renames with current speaker names
+      const renames = {};
+      speakerList.forEach(s => { renames[s] = s; });
+      setGlobalRenames(renames);
+    } catch (error) {
+      console.error('Error loading transcript:', error);
+    }
+    setLoading(false);
+  };
+
+  const handleWordClick = (word) => {
+    setEditingWordId(word.id);
+    setEditedWord(word.word);
+  };
+
+  const handleSaveWord = async () => {
+    if (!editingWordId) return;
+    setSaving(true);
+    try {
+      // Update the word in the database
+      await window.api.updateTranscriptWord(editingWordId, { word: editedWord });
+
+      // Update local state - find the segment and word, update it
+      setTranscript(prev => prev.map(seg => {
+        const updatedWords = seg.words.map(w =>
+          w.id === editingWordId ? { ...w, word: editedWord } : w
+        );
+        // Rebuild segment_text from words
+        const newSegmentText = updatedWords.map(w => w.word).join(' ');
+        return {
+          ...seg,
+          words: updatedWords,
+          segment_text: newSegmentText
+        };
+      }));
+
+      setEditingWordId(null);
+    } catch (error) {
+      console.error('Error saving word:', error);
+    }
+    setSaving(false);
+  };
+
+  const handleCancelWordEdit = () => {
+    setEditingWordId(null);
+    setEditedWord('');
+  };
+
+  const handleSpeakerClick = (segment) => {
+    setEditingSegmentSpeaker({ segmentId: segment.id, speaker: segment.speaker });
+    setEditedSpeaker(segment.speaker);
+  };
+
+  const handleSaveSpeaker = async () => {
+    if (!editingSegmentSpeaker) return;
+    setSaving(true);
+    try {
+      await window.api.updateTranscriptSegment(editingSegmentSpeaker.segmentId, {
+        speaker: editedSpeaker
+      });
+      // Update local state
+      setTranscript(prev => prev.map(seg =>
+        seg.id === editingSegmentSpeaker.segmentId
+          ? { ...seg, speaker: editedSpeaker }
+          : seg
+      ));
+      setEditingSegmentSpeaker(null);
+    } catch (error) {
+      console.error('Error saving speaker:', error);
+    }
+    setSaving(false);
+  };
+
+  const handleCancelSpeakerEdit = () => {
+    setEditingSegmentSpeaker(null);
+    setEditedSpeaker('');
+  };
+
+  const handleGlobalRenameChange = (oldSpeaker, newValue) => {
+    setGlobalRenames(prev => ({ ...prev, [oldSpeaker]: newValue }));
+  };
+
+  const handleApplyGlobalRenames = async () => {
+    setSaving(true);
+    try {
+      for (const [oldSpeaker, newSpeaker] of Object.entries(globalRenames)) {
+        if (oldSpeaker !== newSpeaker && newSpeaker.trim()) {
+          await window.api.renameSpeakerGlobal(asset.id, oldSpeaker, newSpeaker.trim());
+        }
+      }
+      // Reload transcript to reflect changes
+      await loadTranscript();
+      if (onUpdated) onUpdated();
+    } catch (error) {
+      console.error('Error applying global renames:', error);
+    }
+    setSaving(false);
+  };
+
+  const hasGlobalChanges = Object.entries(globalRenames).some(([old, newVal]) => old !== newVal && newVal.trim());
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+      <div className="bg-resolvePanel border border-resolveBorder rounded-lg shadow-2xl w-[800px] max-h-[90vh] overflow-hidden flex flex-col">
+        {/* Header */}
+        <div className="h-12 bg-resolvePanelLight border-b border-resolveBorder flex items-center justify-between px-4 flex-shrink-0">
+          <h3 className="text-sm font-semibold text-resolveText uppercase tracking-wide">
+            Edit Transcript: {asset?.clean_name}
+          </h3>
+          <button
+            onClick={onClose}
+            className="text-resolveTextMuted hover:text-resolveText transition-colors"
+          >
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="flex-1 flex items-center justify-center p-8">
+            <div className="text-resolveTextMuted">Loading transcript...</div>
+          </div>
+        ) : (
+          <>
+            {/* Global Speaker Rename Section */}
+            <div className="p-4 bg-resolveBg border-b border-resolveBorder flex-shrink-0">
+              <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-3">
+                Global Speaker Rename
+              </h4>
+              <div className="space-y-2">
+                {speakers.map(speaker => (
+                  <div key={speaker} className="flex items-center space-x-3">
+                    <span className="text-xs text-resolveTextMuted w-32 truncate" title={speaker}>
+                      {speaker}
+                    </span>
+                    <span className="text-resolveTextDim">=</span>
+                    <input
+                      type="text"
+                      value={globalRenames[speaker] || speaker}
+                      onChange={(e) => handleGlobalRenameChange(speaker, e.target.value)}
+                      className="flex-1 bg-resolvePanel border border-resolveBorder rounded px-3 py-1.5 text-xs text-resolveText focus:border-resolveAccent focus:outline-none"
+                      placeholder="New speaker name"
+                    />
+                  </div>
+                ))}
+              </div>
+              {hasGlobalChanges && (
+                <button
+                  onClick={handleApplyGlobalRenames}
+                  disabled={saving}
+                  className="mt-3 px-4 py-1.5 bg-resolveAccent text-resolveBg rounded text-xs font-medium hover:bg-opacity-80 disabled:opacity-50 transition-colors"
+                >
+                  {saving ? 'Applying...' : 'Apply Global Renames'}
+                </button>
+              )}
+            </div>
+
+            {/* Transcript Segments */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">
+                Transcript Segments ({transcript.length})
+              </h4>
+              {transcript.map((segment) => (
+                <div
+                  key={segment.id}
+                  className="bg-resolveBg rounded-lg border border-resolveBorder p-3"
+                >
+                  {/* Speaker Header (editable) */}
+                  <div className="flex items-center justify-between mb-2">
+                    {editingSegmentSpeaker?.segmentId === segment.id ? (
+                      <div className="flex items-center space-x-2 flex-1">
+                        <input
+                          type="text"
+                          value={editedSpeaker}
+                          onChange={(e) => setEditedSpeaker(e.target.value)}
+                          className="flex-1 bg-resolvePanel border border-resolveAccent rounded px-2 py-1 text-xs text-resolveText focus:border-resolveAccent focus:outline-none"
+                          autoFocus
+                        />
+                        <button
+                          onClick={handleCancelSpeakerEdit}
+                          className="px-2 py-1 bg-resolvePanelLight border border-resolveBorder rounded text-xxs hover:border-resolveAccent transition-colors"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={handleSaveSpeaker}
+                          disabled={saving}
+                          className="px-2 py-1 bg-resolveAccent text-resolveBg rounded text-xxs font-medium hover:bg-opacity-80 disabled:opacity-50 transition-colors"
+                        >
+                          {saving ? 'Saving...' : 'Save'}
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        onClick={() => handleSpeakerClick(segment)}
+                        className="font-semibold text-resolveAccent text-xs cursor-pointer hover:underline"
+                        title="Click to edit speaker"
+                      >
+                        {segment.speaker}
+                      </span>
+                    )}
+                    <span className="text-xxs text-resolveTextMuted ml-2">
+                      {segment.time_in} → {segment.time_out}
+                    </span>
+                  </div>
+
+                  {/* Words (individually editable) */}
+                  <div className="flex flex-wrap gap-1 text-xs text-resolveTextDim leading-relaxed">
+                    {segment.words && segment.words.length > 0 ? (
+                      segment.words.map((word) => (
+                        editingWordId === word.id ? (
+                          <div key={word.id} className="inline-flex items-center space-x-1">
+                            <input
+                              type="text"
+                              value={editedWord}
+                              onChange={(e) => setEditedWord(e.target.value)}
+                              className="bg-resolvePanel border border-resolveAccent rounded px-1 py-0.5 text-xs text-resolveText focus:outline-none w-24"
+                              autoFocus
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleSaveWord();
+                                if (e.key === 'Escape') handleCancelWordEdit();
+                              }}
+                            />
+                            <button
+                              onClick={handleSaveWord}
+                              disabled={saving}
+                              className="text-green-500 hover:text-green-400"
+                              title="Save"
+                            >
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                              </svg>
+                            </button>
+                            <button
+                              onClick={handleCancelWordEdit}
+                              className="text-resolveError hover:text-red-400"
+                              title="Cancel"
+                            >
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </button>
+                          </div>
+                        ) : (
+                          <span
+                            key={word.id}
+                            onClick={() => handleWordClick(word)}
+                            className="cursor-pointer hover:bg-resolveAccent hover:bg-opacity-20 px-1 rounded transition-colors"
+                            title="Click to edit word"
+                          >
+                            {word.word}
+                          </span>
+                        )
+                      ))
+                    ) : (
+                      <p className="text-resolveTextMuted italic">No words available for this segment</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 border-t border-resolveBorder flex justify-between items-center flex-shrink-0 bg-resolvePanelLight">
+              <p className="text-xxs text-resolveTextMuted">
+                Click on a speaker to edit. Click on any word to replace it. Press Enter to save, Esc to cancel.
+              </p>
+              <button
+                onClick={onClose}
+                className="px-4 py-2 bg-resolveAccent text-resolveBg rounded text-xs font-medium hover:bg-opacity-80 transition-colors"
+              >
+                Done
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+// =============================================================================
+// MULTICAM INSPECTOR COMPONENT
+// =============================================================================
+
+function MulticamInspector({ asset, multicamData, onLoadMulticam }) {
+  const [activeVideoTrack, setActiveVideoTrack] = useState(0);
+  const [activeAudioTrack, setActiveAudioTrack] = useState(0);
+  const [thumbnails, setThumbnails] = useState({});
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [combinedTranscript, setCombinedTranscript] = useState(null);
+  const [transcriptCoverage, setTranscriptCoverage] = useState(false);
+  const [loadingTranscript, setLoadingTranscript] = useState(false);
+  const videoRef = useRef(null);
+
+  // Load multicam data when component mounts or asset changes
+  useEffect(() => {
+    if (asset?.multicam_id && onLoadMulticam) {
+      onLoadMulticam();
+    }
+  }, [asset?.multicam_id]);
+
+  // Load combined transcript when multicam data is available
+  useEffect(() => {
+    const loadCombinedTranscript = async () => {
+      if (!multicamData?.id) return;
+
+      setLoadingTranscript(true);
+      try {
+        const result = await window.api.getMulticamTranscript(multicamData.id);
+        if (result.success && result.hasCoverage) {
+          setCombinedTranscript({
+            segments: result.segments,
+            words: result.words
+          });
+          setTranscriptCoverage(true);
+        } else {
+          setCombinedTranscript(null);
+          setTranscriptCoverage(false);
+        }
+      } catch (error) {
+        console.error('Error loading combined transcript:', error);
+        setCombinedTranscript(null);
+        setTranscriptCoverage(false);
+      }
+      setLoadingTranscript(false);
+    };
+
+    loadCombinedTranscript();
+  }, [multicamData?.id]);
+
+  // Load thumbnails for members
+  useEffect(() => {
+    if (multicamData?.members) {
+      multicamData.members.forEach(async (member) => {
+        if (member.thumbnail_path && !thumbnails[member.media_id]) {
+          const url = await window.api.getImageDataUrl(member.thumbnail_path);
+          setThumbnails(prev => ({ ...prev, [member.media_id]: url }));
+        }
+      });
+    }
+  }, [multicamData?.members]);
+
+  if (!multicamData) {
+    return (
+      <div className="flex items-center justify-center h-40">
+        <div className="text-resolveTextMuted text-sm">Loading multicam data...</div>
+      </div>
+    );
+  }
+
+  // Group members by island
+  const islands = {};
+  multicamData.members?.forEach(member => {
+    const islandId = member.island_id || 0;
+    if (!islands[islandId]) islands[islandId] = [];
+    islands[islandId].push(member);
+  });
+
+  const islandKeys = Object.keys(islands).sort((a, b) => Number(a) - Number(b));
+
+  return (
+    <div className="space-y-4">
+      {/* Multicam Header */}
+      <div className="bg-amber-500 bg-opacity-20 border border-amber-500 rounded-lg p-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 bg-amber-500 rounded flex items-center justify-center">
+              <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+              </svg>
+            </div>
+            <div>
+              <h4 className="text-sm font-semibold text-amber-400">{asset.clean_name}</h4>
+              <p className="text-xs text-resolveTextMuted">
+                {multicamData.members?.length || 0} clips · {islandKeys.length} island{islandKeys.length !== 1 ? 's' : ''}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Video Preview - Shows active track */}
+      {multicamData.members?.[activeVideoTrack] && (
+        <div>
+          <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">
+            Preview: {multicamData.members[activeVideoTrack].clean_name}
+            {multicamData.members[activeVideoTrack].is_anchor === 1 && (
+              <span className="ml-2 bg-amber-500 text-white px-1.5 py-0.5 rounded text-xxs">Anchor</span>
+            )}
+          </h4>
+          <div className="bg-black rounded-lg overflow-hidden relative">
+            <video
+              ref={videoRef}
+              key={multicamData.members[activeVideoTrack].file_path}
+              src={`file://${multicamData.members[activeVideoTrack].file_path}`}
+              className="w-full aspect-video object-contain"
+              controls
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+            />
+            {/* Offset indicator */}
+            <div className="absolute bottom-12 left-2 bg-black bg-opacity-75 px-2 py-1 rounded text-xs text-white">
+              Offset: {multicamData.members[activeVideoTrack].offset_samples || 0} samples
+            </div>
+          </div>
+          {/* Track switcher */}
+          <div className="flex items-center justify-between mt-2">
+            <button
+              onClick={() => setActiveVideoTrack(Math.max(0, activeVideoTrack - 1))}
+              disabled={activeVideoTrack === 0}
+              className="px-3 py-1 bg-resolvePanelLight border border-resolveBorder rounded text-xs disabled:opacity-50 hover:border-resolveAccent transition-colors"
+            >
+              ← Prev Track
+            </button>
+            <span className="text-xs text-resolveTextMuted">
+              Track {activeVideoTrack + 1} of {multicamData.members.length}
+            </span>
+            <button
+              onClick={() => setActiveVideoTrack(Math.min(multicamData.members.length - 1, activeVideoTrack + 1))}
+              disabled={activeVideoTrack === multicamData.members.length - 1}
+              className="px-3 py-1 bg-resolvePanelLight border border-resolveBorder rounded text-xs disabled:opacity-50 hover:border-resolveAccent transition-colors"
+            >
+              Next Track →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Angle Timeline */}
+      <div>
+        <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Multi-Angle Timeline</h4>
+        <div className="bg-resolveBg rounded-lg border border-resolveBorder overflow-hidden">
+          {/* Timeline Header */}
+          <div className="bg-resolvePanelLight px-3 py-2 border-b border-resolveBorder flex items-center justify-between">
+            <span className="text-xs text-resolveTextDim">Synced Tracks</span>
+            <span className="text-xs text-resolveTextMuted">{multicamData.members?.length} angles</span>
+          </div>
+
+          {/* Timeline Tracks */}
+          <div className="divide-y divide-resolveBorder max-h-64 overflow-y-auto">
+            {multicamData.members?.map((member, index) => (
+              <div
+                key={member.id}
+                className={`flex items-center p-2 hover:bg-resolvePanelLight cursor-pointer transition-colors ${
+                  activeVideoTrack === index ? 'bg-resolveAccent bg-opacity-10 border-l-2 border-resolveAccent' : ''
+                }`}
+                onClick={() => setActiveVideoTrack(index)}
+              >
+                {/* Thumbnail */}
+                <div className="w-16 h-9 bg-black rounded overflow-hidden flex-shrink-0">
+                  {thumbnails[member.media_id] ? (
+                    <img
+                      src={thumbnails[member.media_id]}
+                      alt={member.clean_name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-resolveTextMuted">
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                      </svg>
+                    </div>
+                  )}
+                </div>
+
+                {/* Track Info */}
+                <div className="flex-1 ml-3 min-w-0">
+                  <div className="text-xs font-medium text-resolveText truncate">{member.clean_name}</div>
+                  <div className="text-xxs text-resolveTextMuted flex items-center space-x-2">
+                    <span>Track {index + 1}</span>
+                    {member.is_anchor === 1 && (
+                      <span className="bg-amber-500 text-white px-1 rounded text-xxs">Anchor</span>
+                    )}
+                    <span>Offset: {member.offset_samples || 0}</span>
+                  </div>
+                </div>
+
+                {/* Track Controls */}
+                <div className="flex items-center space-x-2 flex-shrink-0">
+                  {/* Video Active Indicator */}
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setActiveVideoTrack(index); }}
+                    className={`w-6 h-6 rounded flex items-center justify-center transition-colors ${
+                      activeVideoTrack === index ? 'bg-resolveAccent text-resolveBg' : 'bg-resolvePanelLight text-resolveTextMuted hover:text-resolveText'
+                    }`}
+                    title="Set as active video"
+                  >
+                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+                      <path d="M2 6a2 2 0 012-2h6a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6zm12.553 1.106A1 1 0 0014 8v4a1 1 0 00.553.894l2 1A1 1 0 0018 13V7a1 1 0 00-1.447-.894l-2 1z" />
+                    </svg>
+                  </button>
+
+                  {/* Audio Active Indicator */}
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setActiveAudioTrack(index); }}
+                    className={`w-6 h-6 rounded flex items-center justify-center transition-colors ${
+                      activeAudioTrack === index ? 'bg-green-500 text-white' : 'bg-resolvePanelLight text-resolveTextMuted hover:text-resolveText'
+                    }`}
+                    title="Set as primary audio"
+                  >
+                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+                      <path fillRule="evenodd" d="M9.383 3.076A1 1 0 0110 4v12a1 1 0 01-1.707.707L4.586 13H2a1 1 0 01-1-1V8a1 1 0 011-1h2.586l3.707-3.707a1 1 0 011.09-.217zM14.657 2.929a1 1 0 011.414 0A9.972 9.972 0 0119 10a9.972 9.972 0 01-2.929 7.071 1 1 0 01-1.414-1.414A7.971 7.971 0 0017 10c0-2.21-.894-4.208-2.343-5.657a1 1 0 010-1.414zm-2.829 2.828a1 1 0 011.415 0A5.983 5.983 0 0115 10a5.984 5.984 0 01-1.757 4.243 1 1 0 01-1.415-1.415A3.984 3.984 0 0013 10a3.983 3.983 0 00-1.172-2.828 1 1 0 010-1.415z" clipRule="evenodd" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Island Breakdown */}
+      {islandKeys.length > 1 && (
+        <div>
+          <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">Sync Islands</h4>
+          <div className="space-y-2">
+            {islandKeys.map((islandId) => (
+              <div key={islandId} className="bg-resolveBg rounded p-2 border border-resolveBorder">
+                <div className="text-xs font-medium text-resolveText mb-1">Island {Number(islandId) + 1}</div>
+                <div className="text-xxs text-resolveTextMuted">
+                  {islands[islandId].length} clip{islands[islandId].length !== 1 ? 's' : ''}: {islands[islandId].map(m => m.clean_name).join(', ')}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Active Selection Info */}
+      <div className="bg-resolvePanelLight rounded p-3 border border-resolveBorder">
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <div>
+            <span className="text-resolveTextDim">Active Video:</span>
+            <span className="text-resolveText ml-2">{multicamData.members?.[activeVideoTrack]?.clean_name || 'None'}</span>
+          </div>
+          <div>
+            <span className="text-resolveTextDim">Active Audio:</span>
+            <span className="text-resolveText ml-2">{multicamData.members?.[activeAudioTrack]?.clean_name || 'None'}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Combined Transcript */}
+      <div>
+        <h4 className="text-xs font-semibold text-resolveAccent uppercase mb-2">
+          Combined Transcript
+        </h4>
+        {loadingTranscript ? (
+          <div className="bg-resolveBg rounded p-4 text-center text-xs text-resolveTextMuted">
+            Loading transcript...
+          </div>
+        ) : transcriptCoverage && combinedTranscript ? (
+          <div className="bg-resolveBg rounded p-3 max-h-96 overflow-y-auto space-y-3">
+            {combinedTranscript.segments.map((segment, idx) => (
+              <div key={`${segment.original_segment_id}-${idx}`} className="text-xs">
+                <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center space-x-2">
+                    <span className="font-semibold text-resolveAccent text-xxs">
+                      {segment.speaker}
+                    </span>
+                    <span className="text-xxs text-amber-400" title="Source clip">
+                      {multicamData.members?.find(m => m.media_id === segment.original_media_id)?.clean_name}
+                    </span>
+                  </div>
+                  <span className="text-xxs text-resolveTextMuted">
+                    {segment.time_in} → {segment.time_out}
+                    {segment.time_offset !== 0 && (
+                      <span className="ml-2 text-amber-400" title="Time offset from sync">
+                        (+{segment.time_offset.toFixed(1)}s)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <p className="text-resolveTextDim leading-relaxed">
+                  {segment.segment_text}
+                </p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="bg-resolveBg rounded p-4 text-center text-xs text-resolveTextMuted">
+            <svg className="w-8 h-8 mx-auto mb-2 text-resolveTextDim" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            <p>No combined transcript available</p>
+            <p className="text-xxs mt-1">Ensure all clips in this multicam have matching .srtx transcript files.</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

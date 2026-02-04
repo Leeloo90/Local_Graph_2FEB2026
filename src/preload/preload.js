@@ -154,6 +154,51 @@ contextBridge.exposeInMainWorld('api', {
    */
   regenerateWaveform: (mediaId) => ipcRenderer.invoke('media:regenerate-waveform', mediaId),
 
+
+  /**
+   * Get multicam details including all members
+   * @param {string} multicamId
+   * @returns {Promise<Object|null>}
+   */
+  getMulticam: (multicamId) => ipcRenderer.invoke('multicam:get', multicamId),
+
+  /**
+   * Get multicam by media_library id (for virtual assets)
+   * @param {string} mediaId
+   * @returns {Promise<Object|null>}
+   */
+  getMulticamByMedia: (mediaId) => ipcRenderer.invoke('multicam:get-by-media', mediaId),
+
+  /**
+   * Check if multicam has complete transcript coverage (all clips have transcripts)
+   * @param {string} multicamId
+   * @returns {Promise<boolean>}
+   */
+  checkMulticamTranscriptCoverage: (multicamId) => ipcRenderer.invoke('multicam:check-transcript-coverage', multicamId),
+
+  /**
+   * Get combined transcript for multicam
+   * @param {string} multicamId
+   * @returns {Promise<{success: boolean, hasCoverage: boolean, segments?: Array, words?: Array}>}
+   */
+  getMulticamTranscript: (multicamId) => ipcRenderer.invoke('multicam:get-transcript', multicamId),
+
+  /**
+  /**
+   * Listen for transcript updates (for multicam transcript refresh)
+   * @param {Function} callback - Receives { projectId: string, processedCount: number }
+   */
+  onTranscriptsUpdated: (callback) => {
+    ipcRenderer.on('transcripts:updated', (event, data) => callback(data));
+  },
+
+  /**
+   * Remove transcripts updated listener
+   */
+  removeTranscriptsUpdatedListener: () => {
+    ipcRenderer.removeAllListeners('transcripts:updated');
+  },
+
   // ==========================================================================
   // TRANSCRIPT MANAGEMENT (Script 04)
   // ==========================================================================
@@ -187,6 +232,46 @@ contextBridge.exposeInMainWorld('api', {
    * @returns {Promise<Array>}
    */
   searchTranscripts: (projectId, searchTerm) => ipcRenderer.invoke('transcript:search', projectId, searchTerm),
+
+  /**
+   * Get full transcript with segments and words for editing
+   * @param {string} assetId
+   * @returns {Promise<Array>} Segments with nested words
+   */
+  getFullTranscript: (assetId) => ipcRenderer.invoke('transcript:get-full', assetId),
+
+  /**
+   * Update a transcript segment (speaker and/or text)
+   * @param {string} segmentId
+   * @param {Object} updates - { speaker?: string, segment_text?: string }
+   * @returns {Promise<{success: boolean, segment: Object}>}
+   */
+  updateTranscriptSegment: (segmentId, updates) => ipcRenderer.invoke('transcript:update-segment', segmentId, updates),
+
+  /**
+   * Update a single word in transcript
+   * @param {string} wordId
+   * @param {Object} updates - { word?: string, speaker?: string }
+   * @returns {Promise<{success: boolean, word: Object}>}
+   */
+  updateTranscriptWord: (wordId, updates) => ipcRenderer.invoke('transcript:update-word', wordId, updates),
+
+  /**
+   * Global speaker rename - replace all instances of a speaker label
+   * @param {string} assetId
+   * @param {string} oldSpeaker
+   * @param {string} newSpeaker
+   * @returns {Promise<{success: boolean, segmentsUpdated: number, wordsUpdated: number}>}
+   */
+  renameSpeakerGlobal: (assetId, oldSpeaker, newSpeaker) =>
+    ipcRenderer.invoke('transcript:rename-speaker-global', assetId, oldSpeaker, newSpeaker),
+
+  /**
+   * Get all unique speakers for an asset
+   * @param {string} assetId
+   * @returns {Promise<string[]>}
+   */
+  getTranscriptSpeakers: (assetId) => ipcRenderer.invoke('transcript:get-speakers', assetId),
 
   // ==========================================================================
   // BIN MANAGEMENT (Script 05 & 06)
